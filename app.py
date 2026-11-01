@@ -21,7 +21,7 @@ except ImportError:
 app = Flask(__name__)
 
 # Базовая папка при старте
-CURRENT_BASE_DIR = r"C:\Users\danat\Pictures\Amazing Stray 3.4 final"
+CURRENT_BASE_DIR = r"V:\Amazing_Stray_3.4_final"
 
 # Директории
 GALLERY_ROOT = os.path.dirname(os.path.abspath(__file__))

@@ -1,44 +1,47 @@
 @echo off
-:: Включаем поддержку кодировки UTF-8 для красивого текста
 chcp 65001 >nul
-title Immersion Nexus Launcher
+title Immersion Nexus Gallery (Stable Classic)
 color 0C
 
 echo ===================================================
-echo             IMMERSION NEXUS 2.0
+echo     IMMERSION NEXUS 2.0 (STABLE CLASSIC)
 echo ===================================================
 echo.
 
-:: Переходим в папку, где лежит сам батник
 cd /d "%~dp0"
 
-:: Проверяем, установлен ли Python
+:: 1. Locate Python
+set "PY=python"
 python --version >nul 2>&1
 if %errorlevel% neq 0 (
-    echo [ОШИБКА] Python не найден! 
-    echo Убедись, что Python установлен, и при установке стояла галочка "Add Python to PATH".
-    echo Скачать: https://www.python.org/downloads/
-    echo.
-    pause
-    exit /b
+    if exist "C:\Users\Admin\AppData\Local\Programs\Python\Python313\python.exe" (
+        set "PY=C:\Users\Admin\AppData\Local\Programs\Python\Python313\python.exe"
+    ) else (
+        echo [ОШИБКА] Python не найден!
+        pause
+        exit /b 1
+    )
 )
 
-:: Тихая проверка и установка Flask (если его нет)
-echo [*] Проверка компонентов...
-pip install -r requirements.txt -q
+:: 2. Check if already running on port 5000
+curl.exe -s -m 1 http://127.0.0.1:5000/api/config >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [*] Сервер уже активен на http://127.0.0.1:5000
+    echo [*] Открываем браузер...
+    start http://127.0.0.1:5000
+    exit /b 0
+)
 
-echo [*] Запуск локального сервера...
+echo [*] Запуск локального сервера (V:\Amazing_Stray_3.4_final)...
 echo [*] Браузер откроется автоматически через пару секунд.
 echo.
 echo ===================================================
-echo   ДЛЯ ВЫХОДА ПРОСТО ЗАКРОЙ ЭТО ЧЕРНОЕ ОКНО
+echo   ДЛЯ ВЫХОДА ПРОСТО ЗАКРОЙ ЭТО ОКНО
 echo ===================================================
 echo.
 
-:: Запускаем невидимый таймер на 2 секунды, который сам откроет браузер
 start cmd /c "timeout /t 2 >nul & start http://127.0.0.1:5000"
 
-:: Запускаем сам сервер (окно консоли будет держать этот процесс)
-python app.py
+"%PY%" app.py
 
 pause
