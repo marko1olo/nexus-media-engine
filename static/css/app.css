@@ -232,6 +232,13 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; height: 4px;
 .type-badge.video { color: #ff8fb1; border-color: rgba(255, 42, 109, 0.4); }
 .type-badge.gif { color: #7dd3fc; border-color: rgba(125, 211, 252, 0.35); }
 .type-badge.avif { color: #c4b5fd; border-color: rgba(196, 181, 253, 0.35); }
+.series-badge {
+    position: absolute; bottom: 8px; right: 8px; background: rgba(14, 12, 22, 0.84);
+    padding: 2px 7px; border-radius: 6px; font-size: 10.5px; font-weight: 700;
+    border: 1px solid rgba(167, 139, 250, 0.38); color: #ddd6fe;
+    pointer-events: none; z-index: 2; transition: opacity 0.12s;
+}
+.grid-item:hover .series-badge { opacity: 0; }
 
 .tile-caption {
     position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 9px 8px 9px;

@@ -590,6 +590,13 @@
             badge.textContent = item.kind === 'video' ? 'ВИДЕО' : item.kind === 'gif' ? 'GIF' : 'AVIF';
             tile.appendChild(badge);
         }
+        if (el.groupSel.value === 'none' && item.gt >= 2) {
+            const sb = document.createElement('span');
+            sb.className = 'series-badge';
+            sb.textContent = item.gp ? `${item.gp}/${item.gt}` : `${item.gt} стр.`;
+            sb.title = item.gl || '';
+            tile.appendChild(sb);
+        }
 
         const cap = document.createElement('div');
         cap.className = 'tile-caption';

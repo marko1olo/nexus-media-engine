@@ -70,6 +70,7 @@ class MediaCache:
 
         self._color_lock = threading.Lock()
         self._color_cache: dict[str, list[float]] = self._load_color_cache()
+        self._color_version = 1
         self._color_job_lock = threading.Lock()
         self._color_job = {"running": False, "done": 0, "total": 0}
         self._stale_cache: tuple[float, dict[str, Any]] | None = None
@@ -398,6 +399,11 @@ class MediaCache:
                     pass
         return cleaned
 
+    @property
+    def color_version(self) -> int:
+        with self._color_lock:
+            return self._color_version
+
     def color_cached_count(self) -> int:
         with self._color_lock:
             return len(self._color_cache)
@@ -462,6 +468,7 @@ class MediaCache:
                     if batch_new:
                         with self._color_lock:
                             self._color_cache.update(batch_new)
+                            self._color_version += 1
                         new_count += len(batch_new)
                     with self._color_job_lock:
                         self._color_job["done"] = processed

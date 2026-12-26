@@ -12,7 +12,9 @@
     let ambilightTimer = null;
 
     function extractAmbilight(mediaEl) {
-        if (!prefs.ambilight) return;
+        if (!prefs.ambilight || !mediaEl) return;
+        if (mediaEl.tagName === 'IMG' && (!mediaEl.complete || mediaEl.naturalWidth === 0)) return;
+        if (mediaEl.tagName === 'VIDEO' && mediaEl.videoWidth === 0) return;
         try {
             colorCtx.drawImage(mediaEl, 0, 0, 16, 16);
             const data = colorCtx.getImageData(0, 0, 16, 16).data;
@@ -202,13 +204,37 @@
     // === Pan & Zoom ===
     let pz = { dragging: false, sx: 0, sy: 0, cx: 0, cy: 0, zoom: 1 };
     let dragMoved = false;
+    function clampPan() {
+        if (pz.zoom <= 1) { pz.cx = 0; pz.cy = 0; return; }
+        const maxX = Math.max(0, (window.innerWidth * (pz.zoom - 1)) / 2 + 80);
+        const maxY = Math.max(0, (window.innerHeight * (pz.zoom - 1)) / 2 + 80);
+        if (pz.cx > maxX) pz.cx = maxX;
+        else if (pz.cx < -maxX) pz.cx = -maxX;
+        if (pz.cy > maxY) pz.cy = maxY;
+        else if (pz.cy < -maxY) pz.cy = -maxY;
+    }
+
     function applyPanZoom() {
+        clampPan();
         el.panZoom.style.transform = `translate(${pz.cx}px, ${pz.cy}px) scale(${pz.zoom})`;
         const zoomed = pz.zoom !== 1 || pz.cx !== 0 || pz.cy !== 0;
         el.btnResetCam.style.display = zoomed ? 'inline-flex' : 'none';
         document.querySelectorAll('.media-asset.active').forEach((a) => {
             a.style.animationPlayState = zoomed ? 'paused' : 'running';
         });
+    }
+
+    function zoomAtPoint(nextZoom, clientX, clientY) {
+        const clamped = Math.min(8, Math.max(1, nextZoom));
+        if (clamped === 1) { resetPanZoom(); return; }
+        const oldZoom = pz.zoom;
+        const dx = clientX - window.innerWidth / 2;
+        const dy = clientY - window.innerHeight / 2;
+        const scaleRatio = clamped / oldZoom;
+        pz.cx = dx - (dx - pz.cx) * scaleRatio;
+        pz.cy = dy - (dy - pz.cy) * scaleRatio;
+        pz.zoom = clamped;
+        applyPanZoom();
     }
     function resetPanZoom() {
         pz = { dragging: false, sx: 0, sy: 0, cx: 0, cy: 0, zoom: 1 };
@@ -564,6 +590,7 @@
         clearTimeout(state.fastFlipTimer);
         clearTimeout(state.settleTimer);
         clearTimeout(prefetchDebounceTimer);
+        clearTimeout(mediaClickTimer);
         clearInterval(ambilightTimer);
         clearTimeout(hideUiTimer);
         resetSlideProgressBar(0);
@@ -725,6 +752,7 @@
             const nextVid = state.activeVidBuf === 1 ? el.vid2 : el.vid1;
             el.vidControls.style.display = 'flex';
             el.filmstrip.classList.add('has-vid');
+            releaseScrubVideo();
             nextVid.loop = !!prefs.loopVid;
             nextVid.playbackRate = Number(prefs.vidSpeed || 1);
             nextVid.muted = curVid.muted;
@@ -816,10 +844,26 @@
                             if (!isFastFlip) startAmbilight(nextImg);
                         } else {
                             showToast(`Не удалось загрузить: ${item.name}`, true);
+                            if (state.isPlaying && state.items.length > 1) {
+                                clearTimeout(state.slideTimer);
+                                state.slideTimer = setTimeout(() => {
+                                    if (myToken === state.playToken) stepMedia(1, { quiet: true });
+                                }, 1400);
+                            }
                         }
                     });
                 } else {
                     nextImg.onload = () => { if (myToken === state.playToken) applyMediaFit(nextImg); };
+                    nextImg.onerror = () => {
+                        if (myToken !== state.playToken) return;
+                        showToast(`Не удалось загрузить: ${item.name}`, true);
+                        if (state.isPlaying && state.items.length > 1) {
+                            clearTimeout(state.slideTimer);
+                            state.slideTimer = setTimeout(() => {
+                                if (myToken === state.playToken) stepMedia(1, { quiet: true });
+                            }, 1400);
+                        }
+                    };
                     nextImg.src = url;
                 }
             }
@@ -1086,6 +1130,7 @@
     }
 
     // === Привязка событий плеера ===
+    let mediaClickTimer = null;
     function bindPlayerEvents() {
         el.mediaLayer.addEventListener('wheel', (e) => {
             if (!inPlayer() || state.readerMode) return;
@@ -1097,10 +1142,8 @@
                 stepMedia(e.deltaY > 0 ? 1 : -1);
                 return;
             }
-            const factor = e.deltaY < 0 ? 1.16 : 0.86;
-            pz.zoom = Math.min(8, Math.max(1, pz.zoom * factor));
-            if (pz.zoom === 1) { pz.cx = 0; pz.cy = 0; }
-            applyPanZoom();
+            const factor = e.deltaY < 0 ? 1.18 : 0.85;
+            zoomAtPoint(pz.zoom * factor, e.clientX, e.clientY);
         }, { passive: false });
 
         el.mediaLayer.addEventListener('mousedown', (e) => {
@@ -1117,8 +1160,10 @@
 
         el.mediaLayer.addEventListener('dblclick', (e) => {
             e.stopPropagation();
-            if (pz.zoom > 1) resetPanZoom();
-            else { pz.zoom = 2.2; applyPanZoom(); }
+            clearTimeout(mediaClickTimer);
+            mediaClickTimer = null;
+            if (pz.zoom > 1.05) resetPanZoom();
+            else zoomAtPoint(2.2, e.clientX, e.clientY);
         });
 
         let touchStartX = null, touchStartY = null;
@@ -1138,10 +1183,18 @@
 
         el.mediaLayer.onclick = (e) => {
             if (dragMoved || pz.zoom > 1 || state.readerMode) return;
+            clearTimeout(mediaClickTimer);
+            if (e.detail >= 2) { mediaClickTimer = null; return; }
+            const x = e.clientX;
             const w = window.innerWidth;
-            if (e.clientX < w * 0.24) stepMedia(-1);
-            else if (e.clientX > w * 0.76) stepMedia(1);
-            else el.btnTogglePlay.click();
+            // Short disambiguation delay so double-clicking left/right edges zooms in place instead of flipping slides.
+            mediaClickTimer = setTimeout(() => {
+                mediaClickTimer = null;
+                if (!inPlayer() || state.readerMode || pz.zoom > 1) return;
+                if (x < w * 0.24) stepMedia(-1);
+                else if (x > w * 0.76) stepMedia(1);
+                else el.btnTogglePlay.click();
+            }, 175);
         };
 
         el.btnResetCam.onclick = (e) => { e.stopPropagation(); resetPanZoom(); };

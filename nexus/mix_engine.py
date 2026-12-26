@@ -230,8 +230,9 @@ class MixEngine:
         dup_sig = self._dups.cache_token(dup_content_sig) if (hide_dups and not is_fav) else (0.0, 0)
 
         eff_seed = seed if sort_mode in MIX_MODES else None
+        color_ver = self._media_cache.color_version if sort_mode == "flow" else 0
         can_cache = (sort_mode not in MIX_MODES) or (eff_seed is not None)
-        wire_key = (scope, idx_ver, fav_ver, folder, sort_mode, kind_filter, query, include_sub, group_key, eff_seed, dup_sig, fmt, offset, limit)
+        wire_key = (scope, idx_ver, fav_ver, folder, sort_mode, kind_filter, query, include_sub, group_key, eff_seed, dup_sig, color_ver, fmt, offset, limit)
         if can_cache:
             with self._lock:
                 cw = self._wire_cache.get(wire_key)
@@ -243,7 +244,7 @@ class MixEngine:
                         self._wire_cache[wire_key] = (raw_b, gz_b)
                     return raw_b, gz_b
 
-        sorted_key = (scope, idx_ver, folder, sort_mode, kind_filter, query, include_sub, group_key, eff_seed, dup_sig)
+        sorted_key = (scope, idx_ver, folder, sort_mode, kind_filter, query, include_sub, group_key, eff_seed, dup_sig, color_ver)
         cached_sorted = None
         if can_cache:
             with self._lock:

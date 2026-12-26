@@ -389,6 +389,7 @@ class IndexStore:
         self.items: list[MediaItem] = []
         self.by_rel: dict[str, MediaItem] = {}
         self.folders: list[dict[str, Any]] = []
+        self._content_fp: tuple[frozenset[tuple[str, int, int]], frozenset[str]] | None = None
         self.stats: dict[str, Any] = {
             "total": 0, "images": 0, "videos": 0, "gifs": 0,
             "root_files": 0, "subfolder_files": 0, "folders_count": 0,
@@ -438,6 +439,13 @@ class IndexStore:
             self._persist_timer = t
             t.start()
 
+    @staticmethod
+    def _make_fingerprint(items: list[MediaItem], folders_tree: list[dict[str, Any]]) -> tuple[frozenset[tuple[str, int, int]], frozenset[str]]:
+        return (
+            frozenset((it.rel, int(it.time), it.size) for it in items),
+            frozenset(f["path"] for f in folders_tree),
+        )
+
     def load_from_disk(self, expected_base_dir: str) -> bool:
         raw = load_json(self._cache_file, None)
         if not isinstance(raw, dict) or raw.get("v") != CACHE_VERSION:
@@ -470,12 +478,14 @@ class IndexStore:
 
         extra_dirs = set(raw.get("dirs", [])) if isinstance(raw.get("dirs"), list) else set()
         folders_tree, stats = rebuild_folders_and_stats(items, extra_dirs=extra_dirs, scan_ms=(time.perf_counter() - t0) * 1000)
+        fp = self._make_fingerprint(items, folders_tree)
         with self._lock:
             self.version += 1
             self.base_dir = base_abs
             self.items = items
             self.by_rel = by_rel
             self.folders = folders_tree
+            self._content_fp = fp
             self.stats = stats
         self._notify_changed()
         return True
@@ -486,19 +496,30 @@ class IndexStore:
             self.scanning = True
         try:
             base_abs, items, by_rel, folders_tree, stats = scan_directory_recursive(target_dir)
+            new_fp = self._make_fingerprint(items, folders_tree)
+            changed = True
             with self._lock:
-                self.version += 1
-                self.base_dir = base_abs
-                self.items = items
-                self.by_rel = by_rel
-                self.folders = folders_tree
-                self.stats = stats
-                self.scanning = False
-            self._notify_changed()
-            if async_persist:
-                self.schedule_persist(0.5)
-            else:
-                self._persist_now()
+                same_root = bool(self.base_dir) and norm_case_path(self.base_dir) == norm_case_path(base_abs)
+                if same_root and self.version > 0 and self._content_fp == new_fp:
+                    # Keep version & all downstream Cluster/Mix/NaturalSort caches hot when disk is unchanged.
+                    self.stats = stats
+                    self.scanning = False
+                    changed = False
+                else:
+                    self.version += 1
+                    self.base_dir = base_abs
+                    self.items = items
+                    self.by_rel = by_rel
+                    self.folders = folders_tree
+                    self._content_fp = new_fp
+                    self.stats = stats
+                    self.scanning = False
+            if changed:
+                self._notify_changed()
+                if async_persist:
+                    self.schedule_persist(0.5)
+                else:
+                    self._persist_now()
             return stats
         except Exception:
             with self._lock:
@@ -554,6 +575,7 @@ class IndexStore:
                 folders_tree, stats = rebuild_folders_and_stats(new_items, extra_dirs=extra_dirs)
                 self.items = new_items
                 self.folders = folders_tree
+                self._content_fp = self._make_fingerprint(new_items, folders_tree)
                 self.stats = stats
                 self.version += 1
         if changed:
