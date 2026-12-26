@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import os
+import re
+
+from flask import Response, request, send_file
+
+from .config import STREAM_CHUNK_SIZE, guess_mime
+from .io_utils import win_io_path
+
+
+def _stream_file_range(io_path: str, start: int, length: int):
+    with open(io_path, "rb") as f:
+        f.seek(start)
+        remaining = length
+        while remaining > 0:
+            chunk = f.read(min(STREAM_CHUNK_SIZE, remaining))
+            if not chunk:
+                break
+            yield chunk
+            remaining -= len(chunk)
+
+
+def serve_fast_file(filepath: str, mime_type: str, etag: str, cache_header: str) -> Response:
+    if request.headers.get("If-None-Match") == etag:
+        resp = Response(status=304)
+        resp.headers["ETag"] = etag
+        resp.headers["Cache-Control"] = cache_header
+        return resp
+    io_path = win_io_path(filepath)
+    if not os.path.isfile(io_path):
+        resp = Response("File not found", status=404)
+        resp.headers["Content-Length"] = "14"
+        return resp
+    rv = send_file(io_path, mimetype=mime_type, conditional=True, max_age=2592000)
+    rv.headers["Cache-Control"] = cache_header
+    rv.headers["ETag"] = etag
+    rv.headers["X-Content-Type-Options"] = "nosniff"
+    return rv
+
+
+def serve_stream(filepath: str, cache_header: str = "public, max-age=604800") -> Response:
+    io_path = win_io_path(filepath)
+    if not os.path.isfile(io_path):
+        resp = Response("File not found", status=404)
+        resp.headers["Content-Length"] = "14"
+        return resp
+    try:
+        st = os.stat(io_path)
+        file_size = st.st_size
+        etag = f'"{int(st.st_mtime)}-{file_size}"'
+        if request.headers.get("If-None-Match") == etag:
+            resp = Response(status=304)
+            resp.headers["ETag"] = etag
+            resp.headers["Cache-Control"] = cache_header
+            return resp
+
+        mime_type = guess_mime(filepath)
+        range_header = request.headers.get("Range")
+        if not range_header and request.method != "HEAD":
+            return serve_fast_file(filepath, mime_type, etag, cache_header)
+
+        headers_base = {
+            "Accept-Ranges": "bytes",
+            "Cache-Control": cache_header,
+            "ETag": etag,
+            "X-Content-Type-Options": "nosniff",
+        }
+        if request.method == "HEAD":
+            resp = Response(b"", status=200, mimetype=mime_type)
+            resp.headers["Content-Length"] = str(file_size)
+            for k, v in headers_base.items():
+                resp.headers[k] = v
+            return resp
+
+        m = re.match(r"^bytes=(\d*)-(\d*)$", range_header.strip())
+        if not m or (m.group(1) == "" and m.group(2) == ""):
+            return Response(status=416, headers={"Content-Range": f"bytes */{file_size}", "Content-Length": "0"})
+        start_s, end_s = m.group(1), m.group(2)
+        if start_s == "":
+            suffix = int(end_s)
+            if suffix <= 0:
+                return Response(status=416, headers={"Content-Range": f"bytes */{file_size}", "Content-Length": "0"})
+            start = max(0, file_size - suffix)
+            end = file_size - 1
+        else:
+            start = int(start_s)
+            end = int(end_s) if end_s else file_size - 1
+        if start >= file_size or end < start:
+            return Response(status=416, headers={"Content-Range": f"bytes */{file_size}", "Content-Length": "0"})
+        end = min(end, file_size - 1)
+        length = end - start + 1
+
+        rv = Response(_stream_file_range(io_path, start, length), status=206, mimetype=mime_type, direct_passthrough=True)
+        rv.headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        rv.headers["Content-Length"] = str(length)
+        for k, v in headers_base.items():
+            rv.headers[k] = v
+        return rv
+    except OSError as exc:
+        body = str(exc).encode("utf-8", errors="replace")
+        resp = Response(body, status=500, mimetype="text/plain")
+        resp.headers["Content-Length"] = str(len(body))
+        return resp

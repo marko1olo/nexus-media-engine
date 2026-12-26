@@ -3,3 +3,5 @@ opencv-python
 Pillow
 pywebview
 pywin32
+orjson
+watchdog
