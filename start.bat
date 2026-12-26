@@ -1,46 +1,44 @@
 @echo off
-chcp 65001 >nul
 title Immersion Nexus Gallery (Stable Classic)
 color 0C
 
 echo ===================================================
-echo     IMMERSION NEXUS 2.0 (STABLE CLASSIC)
+echo     IMMERSION NEXUS CLASSIC (TURBO)
 echo ===================================================
 echo.
 
 cd /d "%~dp0"
 
-:: 1. Locate Python
+rem 1. Locate Python
 set "PY=python"
 python --version >nul 2>&1
-if %errorlevel% neq 0 (
+if errorlevel 1 (
     if exist "C:\Users\Admin\AppData\Local\Programs\Python\Python313\python.exe" (
         set "PY=C:\Users\Admin\AppData\Local\Programs\Python\Python313\python.exe"
     ) else (
-        echo [ОШИБКА] Python не найден!
+        echo [ERROR] Python not found!
         pause
         exit /b 1
     )
 )
 
-:: 2. Check if already running on port 5000
-curl.exe -s -m 1 http://127.0.0.1:5000/api/config >nul 2>&1
-if %errorlevel% equ 0 (
-    echo [*] Сервер уже активен на http://127.0.0.1:5000
-    echo [*] Открываем браузер...
-    start http://127.0.0.1:5000
+rem 2. Already running on port 5000?
+curl.exe -s -m 1 http://127.0.0.1:5000/api/status >nul 2>&1
+if not errorlevel 1 (
+    echo [*] Server already active at http://127.0.0.1:5000
+    start "" http://127.0.0.1:5000
     exit /b 0
 )
 
-echo [*] Запуск локального сервера (V:\Amazing_Stray_3.4_final)...
-echo [*] Браузер откроется автоматически через пару секунд.
+echo [*] Starting local server...
+echo [*] Browser will open as soon as server responds.
 echo.
 echo ===================================================
-echo   ДЛЯ ВЫХОДА ПРОСТО ЗАКРОЙ ЭТО ОКНО
+echo   CLOSE THIS WINDOW TO EXIT
 echo ===================================================
 echo.
 
-start cmd /c "timeout /t 2 >nul & start http://127.0.0.1:5000"
+start "" /b powershell -NoProfile -Command "$u='http://127.0.0.1:5000/api/status'; for($i=0;$i -lt 40;$i++){try{$r=Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 $u -ErrorAction Stop; if($r.StatusCode -eq 200){Start-Process 'http://127.0.0.1:5000'; break}}catch{}; Start-Sleep -Milliseconds 200}"
 
 "%PY%" app.py
 
