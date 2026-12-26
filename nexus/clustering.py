@@ -333,6 +333,10 @@ class DuplicateScanner:
             "total": 0,
             "sig": "",
             "groups": [],
+            "groups_copy": [],
+            "groups_cross": [],
+            "groups_same": [],
+            "counts": {"all": 0, "copy": 0, "cross_dir": 0, "same_dir": 0},
             "extra_rels": set(),
             "reclaimable_bytes": 0,
             "dup_files": 0,
@@ -340,6 +344,23 @@ class DuplicateScanner:
             "scanned_at": 0.0,
         }
         self._load_disk_cache()
+
+    @classmethod
+    def _build_filter_index(cls, groups: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+        g_copy: list[dict[str, Any]] = []
+        g_cross: list[dict[str, Any]] = []
+        g_same: list[dict[str, Any]] = []
+        for g in groups:
+            items = g.get("items") or []
+            if any(_COPY_SUFFIX_RE.search(os.path.splitext(it.get("name", ""))[0]) for it in items):
+                g_copy.append(g)
+            folders = {it.get("folder", "") for it in items}
+            if len(folders) > 1:
+                g_cross.append(g)
+            else:
+                g_same.append(g)
+        counts = {"all": len(groups), "copy": len(g_copy), "cross_dir": len(g_cross), "same_dir": len(g_same)}
+        return g_copy, g_cross, g_same, counts
 
     @staticmethod
     def make_sig(base_dir: str, total_files: int, total_size: int) -> str:
@@ -356,9 +377,14 @@ class DuplicateScanner:
             for it in g.get("items", [])
             if not it.get("keep") and it.get("rel")
         }
+        g_copy, g_cross, g_same, counts = self._build_filter_index(groups)
         self._state.update({
             "sig": str(raw["sig"]),
             "groups": groups,
+            "groups_copy": g_copy,
+            "groups_cross": g_cross,
+            "groups_same": g_same,
+            "counts": counts,
             "extra_rels": extra_rels,
             "reclaimable_bytes": int(raw.get("reclaimable_bytes", 0)),
             "dup_files": int(raw.get("dup_files", len(extra_rels))),
@@ -388,20 +414,6 @@ class DuplicateScanner:
                 "scan_ms": self._state["scan_ms"],
             }
 
-    @staticmethod
-    def _group_matches_filter(g: dict[str, Any], filter_mode: str) -> bool:
-        if filter_mode == "all" or not filter_mode:
-            return True
-        items = g.get("items") or []
-        if filter_mode == "copy":
-            return any(_COPY_SUFFIX_RE.search(os.path.splitext(it.get("name", ""))[0]) for it in items)
-        folders = {it.get("folder", "") for it in items}
-        if filter_mode == "cross_dir":
-            return len(folders) > 1
-        if filter_mode == "same_dir":
-            return len(folders) <= 1
-        return True
-
     def extra_rels(self, current_sig: str) -> set[str]:
         with self._lock:
             if not current_sig or self._state["sig"] != current_sig:
@@ -428,17 +440,22 @@ class DuplicateScanner:
                     "dup_files": 0,
                 }
             all_g = self._state["groups"]
-            c_copy = sum(1 for g in all_g if self._group_matches_filter(g, "copy"))
-            c_cross = sum(1 for g in all_g if self._group_matches_filter(g, "cross_dir"))
-            c_same = len(all_g) - c_cross
-            filtered = all_g if filter_mode in ("all", "") else [g for g in all_g if self._group_matches_filter(g, filter_mode)]
+            if filter_mode == "copy":
+                filtered = self._state["groups_copy"]
+            elif filter_mode == "cross_dir":
+                filtered = self._state["groups_cross"]
+            elif filter_mode == "same_dir":
+                filtered = self._state["groups_same"]
+            else:
+                filtered = all_g
+                filter_mode = "all"
             return {
                 "ready": True,
                 "running": self._state["running"],
                 "total_groups": len(all_g),
                 "filtered_groups": len(filtered),
-                "filter": filter_mode or "all",
-                "counts": {"all": len(all_g), "copy": c_copy, "cross_dir": c_cross, "same_dir": c_same},
+                "filter": filter_mode,
+                "counts": dict(self._state["counts"]),
                 "reclaimable_bytes": self._state["reclaimable_bytes"],
                 "dup_files": self._state["dup_files"],
                 "scan_ms": self._state["scan_ms"],
@@ -566,6 +583,7 @@ class DuplicateScanner:
             "scan_ms": ms,
             "scanned_at": now,
         })
+        g_copy, g_cross, g_same, counts = self._build_filter_index(groups_out)
         with self._lock:
             self._state.update({
                 "running": False,
@@ -573,6 +591,10 @@ class DuplicateScanner:
                 "done": self._state["total"],
                 "sig": current_sig,
                 "groups": groups_out,
+                "groups_copy": g_copy,
+                "groups_cross": g_cross,
+                "groups_same": g_same,
+                "counts": counts,
                 "extra_rels": extra_rels,
                 "reclaimable_bytes": reclaimable,
                 "dup_files": dup_files,

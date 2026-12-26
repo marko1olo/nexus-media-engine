@@ -13,8 +13,8 @@ from .io_utils import json_dumps_bytes, natural_key, norm_rel
 from .media_cache import MediaCache
 from .models import MediaItem
 
-SORTED_CACHE_MAX = 24
-WIRE_CACHE_MAX = 28
+SORTED_CACHE_MAX = 16
+WIRE_CACHE_MAX = 18
 NAT_CACHE_MAX = 60000
 
 
@@ -226,8 +226,8 @@ class MixEngine:
             dup_content_sig = self._dups.make_sig(base_dir, idx_stats["total"], idx_stats["total_size"])
 
         fav_ver = self._favorites.version
-        extra_dups = self._dups.extra_rels(dup_content_sig) if (hide_dups and not is_fav) else set()
-        dup_sig = self._dups.cache_token(dup_content_sig) if (hide_dups and not is_fav) else (0.0, 0)
+        use_dups = bool(hide_dups and not is_fav)
+        dup_sig = self._dups.cache_token(dup_content_sig) if use_dups else (0.0, 0)
 
         eff_seed = seed if sort_mode in MIX_MODES else None
         color_ver = self._media_cache.color_version if sort_mode == "flow" else 0
@@ -255,6 +255,7 @@ class MixEngine:
         if cached_sorted is not None:
             items_all, sub_cnt, meta_map = cached_sorted
         else:
+            extra_dups = self._dups.extra_rels(dup_content_sig) if use_dups else set()
             items_all, sub_cnt, meta_map = self._compute(
                 scope, idx_ver, base_dir, raw_items, folder, sort_mode, kind_filter, query, include_sub, group_key, eff_seed, extra_dups
             )
@@ -466,7 +467,11 @@ class MixEngine:
         cinfo = self._clusters.get("base", idx_ver, raw_items)
         catalog = cinfo["series_catalog"]
         if kind and kind != "all":
-            catalog = [s for s in catalog if s["kind"] == kind]
+            if kind == "pixiv":
+                # Include both page-numbered Pixiv (_pN) and illust_ID sets under Pixiv tab.
+                catalog = [s for s in catalog if s["kind"] in ("pixiv", "illust")]
+            else:
+                catalog = [s for s in catalog if s["kind"] == kind]
         if query:
             q = query.strip().lower()
             catalog = [s for s in catalog if q in s["label"].lower() or q in s["key"].lower()]
@@ -476,7 +481,7 @@ class MixEngine:
             catalog = sorted(catalog, key=lambda s: -s["size"])
         elif sort == "az":
             catalog = sorted(catalog, key=lambda s: s["label"].lower())
-        else:
+        elif sort != "count":
             catalog = sorted(catalog, key=lambda s: (-s["count"], s["label"].lower()))
         total = len(catalog)
         return {

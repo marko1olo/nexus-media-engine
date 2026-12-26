@@ -295,13 +295,15 @@ class MediaCache:
             gen = self._prefetch_gen
 
         scheduled = 0
+        # Reserve headroom so scrolled-past gallery batches never block priority player flips.
+        queue_cap = 420 if priority else 240
         for rel in rels[:240]:
             rec = by_rel.get(norm_rel(str(rel)))
             if not rec or rec.ext in BROWSER_NATIVE_THUMB_EXTS or rec.tkey in self._known_thumbs:
                 continue
             tkey = rec.tkey
             with self._prefetch_lock:
-                if tkey in self._prefetch_queued or len(self._prefetch_queued) >= 360:
+                if tkey in self._prefetch_queued or len(self._prefetch_queued) >= queue_cap:
                     continue
                 self._prefetch_queued.add(tkey)
             abs_p = os.path.join(base_dir, rec.rel.replace("/", os.sep))
@@ -422,10 +424,12 @@ class MediaCache:
         return (0, h, -s, it.name_l)
 
     def trigger_color_scan(self, base_dir: str, items: list[MediaItem]) -> None:
+        with self._color_lock:
+            cached_keys = set(self._color_cache.keys())
         missing = [
             (it.norm_key, os.path.join(base_dir, it.rel.replace("/", os.sep)), it.tkey)
             for it in items
-            if it.kc != 2 and it.norm_key not in self._color_cache
+            if it.kc != 2 and it.ext not in BROWSER_NATIVE_THUMB_EXTS and it.norm_key not in cached_keys
         ]
         if not missing:
             return
@@ -443,7 +447,10 @@ class MediaCache:
             with Image.open(source) as img:
                 if img.format == "JPEG":
                     img.draft("RGB", (64, 64))
-                rgb = img.convert("RGB")
+                if img.mode.startswith("I;16"):
+                    rgb = img.point(lambda x: x * (1.0 / 256.0)).convert("L").convert("RGB")
+                else:
+                    rgb = img.convert("RGB")
                 rgb.thumbnail((48, 48), Image.Resampling.BILINEAR)
                 r, g, b = rgb.resize((1, 1)).getpixel((0, 0))
                 h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
