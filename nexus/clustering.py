@@ -291,6 +291,7 @@ class DuplicateScanner:
         self._lock = threading.Lock()
         self._state: dict[str, Any] = {
             "running": False,
+            "stage": "",
             "done": 0,
             "total": 0,
             "sig": "",
@@ -340,6 +341,7 @@ class DuplicateScanner:
             stale = not current_sig or self._state["sig"] != current_sig
             return {
                 "running": self._state["running"],
+                "stage": self._state["stage"],
                 "done": self._state["done"],
                 "total": self._state["total"],
                 "ready": self._state["scanned_at"] > 0 and not stale,
@@ -349,32 +351,62 @@ class DuplicateScanner:
                 "scan_ms": self._state["scan_ms"],
             }
 
+    @staticmethod
+    def _group_matches_filter(g: dict[str, Any], filter_mode: str) -> bool:
+        if filter_mode == "all" or not filter_mode:
+            return True
+        items = g.get("items") or []
+        if filter_mode == "copy":
+            return any(_COPY_SUFFIX_RE.search(os.path.splitext(it.get("name", ""))[0]) for it in items)
+        folders = {it.get("folder", "") for it in items}
+        if filter_mode == "cross_dir":
+            return len(folders) > 1
+        if filter_mode == "same_dir":
+            return len(folders) <= 1
+        return True
+
     def extra_rels(self, current_sig: str) -> set[str]:
         with self._lock:
             if not current_sig or self._state["sig"] != current_sig:
                 return set()
             return set(self._state["extra_rels"])
 
-    def groups(self, current_sig: str, limit: int = 120, offset: int = 0) -> dict[str, Any]:
+    def groups(self, current_sig: str, limit: int = 120, offset: int = 0, filter_mode: str = "all") -> dict[str, Any]:
         with self._lock:
             if not current_sig or self._state["sig"] != current_sig:
-                return {"ready": False, "running": self._state["running"], "total_groups": 0, "groups": [], "reclaimable_bytes": 0, "dup_files": 0}
+                return {
+                    "ready": False,
+                    "running": self._state["running"],
+                    "total_groups": 0,
+                    "filtered_groups": 0,
+                    "counts": {"all": 0, "copy": 0, "cross_dir": 0, "same_dir": 0},
+                    "groups": [],
+                    "reclaimable_bytes": 0,
+                    "dup_files": 0,
+                }
             all_g = self._state["groups"]
+            c_copy = sum(1 for g in all_g if self._group_matches_filter(g, "copy"))
+            c_cross = sum(1 for g in all_g if self._group_matches_filter(g, "cross_dir"))
+            c_same = len(all_g) - c_cross
+            filtered = all_g if filter_mode in ("all", "") else [g for g in all_g if self._group_matches_filter(g, filter_mode)]
             return {
                 "ready": True,
                 "running": self._state["running"],
                 "total_groups": len(all_g),
+                "filtered_groups": len(filtered),
+                "filter": filter_mode or "all",
+                "counts": {"all": len(all_g), "copy": c_copy, "cross_dir": c_cross, "same_dir": c_same},
                 "reclaimable_bytes": self._state["reclaimable_bytes"],
                 "dup_files": self._state["dup_files"],
                 "scan_ms": self._state["scan_ms"],
-                "groups": all_g[offset:offset + limit],
+                "groups": filtered[offset:offset + limit],
             }
 
     def start_async(self, base_dir: str, items: list[MediaItem], current_sig: str) -> bool:
         with self._lock:
             if self._state["running"]:
                 return False
-            self._state.update({"running": True, "done": 0, "total": 0})
+            self._state.update({"running": True, "stage": "partial", "done": 0, "total": 0})
         threading.Thread(
             target=self._run,
             args=(base_dir, list(items), current_sig),
@@ -392,7 +424,7 @@ class DuplicateScanner:
                     by_sz[it.size].append(it)
             candidates = [it for grp in by_sz.values() if len(grp) >= 2 for it in grp]
             with self._lock:
-                self._state["total"] = len(candidates)
+                self._state.update({"stage": "partial", "done": 0, "total": len(candidates)})
 
             if not candidates:
                 self._finish(current_sig, [], set(), 0, 0, (time.perf_counter() - t0) * 1000)
@@ -411,13 +443,16 @@ class DuplicateScanner:
                     if h:
                         partial_buckets[(it.size, h)].append(it)
                     done += 1
-                    if done % 100 == 0:
+                    if done % 64 == 0:
                         with self._lock:
                             self._state["done"] = done
 
             # Stage 2: full blake2b verification ONLY on partial collisions (0 false positives!)
             verify_items = [it for grp in partial_buckets.values() if len(grp) >= 2 for it in grp]
+            with self._lock:
+                self._state.update({"stage": "full", "done": 0, "total": len(verify_items)})
             full_buckets: dict[tuple[int, str], list[MediaItem]] = defaultdict(list)
+            done2 = 0
             with ThreadPoolExecutor(max_workers=HASH_WORKERS, thread_name_prefix="NexusHash2") as pool:
                 futs = [
                     (it, pool.submit(_full_hash, os.path.join(base_dir, it.rel.replace("/", os.sep))))
@@ -427,6 +462,10 @@ class DuplicateScanner:
                     fh = fut.result()
                     if fh:
                         full_buckets[(it.size, fh)].append(it)
+                    done2 += 1
+                    if done2 % 24 == 0:
+                        with self._lock:
+                            self._state["done"] = done2
 
             groups_out: list[dict[str, Any]] = []
             extra_rels: set[str] = set()
@@ -462,7 +501,7 @@ class DuplicateScanner:
         except Exception as exc:
             print(f"[WARN] Duplicate scan error: {exc}")
             with self._lock:
-                self._state["running"] = False
+                self._state.update({"running": False, "stage": ""})
 
     def _finish(
         self,
@@ -487,6 +526,7 @@ class DuplicateScanner:
         with self._lock:
             self._state.update({
                 "running": False,
+                "stage": "",
                 "done": self._state["total"],
                 "sig": current_sig,
                 "groups": groups_out,

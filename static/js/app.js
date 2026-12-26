@@ -30,11 +30,16 @@
         el.fxLoopVid.checked = !!prefs.loopVid;
         el.fxCoverFit.checked = !!prefs.coverFit;
         el.fxAudioDuck.checked = prefs.audioDuck !== false;
+        if (el.fxTransition) el.fxTransition.value = prefs.transition || 'fade';
         el.fxWheelFlip.checked = !!prefs.wheelFlip;
         el.chkHideDups.checked = !!prefs.hideDups;
+        if (el.btnVidSpeed) el.btnVidSpeed.textContent = `${prefs.vidSpeed || 1}×`;
+        el.vid1.playbackRate = Number(prefs.vidSpeed || 1);
+        el.vid2.playbackRate = Number(prefs.vidSpeed || 1);
         el.ambilight.classList.toggle('off', !prefs.ambilight);
         el.vizCanvas.classList.toggle('off', !prefs.viz);
         el.playerScreen.classList.toggle('cover-fit', !!prefs.coverFit);
+        P.applyTransitionClass();
         G.syncReshuffleButtons();
     }
 
@@ -101,6 +106,8 @@
             { label: '📜 Вертикальная читалка', hint: 'V', run: () => (inPlayer() ? P.toggleReaderMode() : P.openReaderFromList()) },
             { label: '📂 Папка, кэш и дубликаты', hint: 'окно', run: () => openFolderModal() },
             { label: '🔎 Найти точные дубликаты', hint: 'blake2b', run: () => triggerDupScan(true) },
+            { label: '❓ Горячие клавиши', hint: '?', run: () => el.helpModal.classList.add('open') },
+            { label: '⏮ Предыдущий аудиотрек', hint: 'audio', run: () => el.btnAudioPrev && el.btnAudioPrev.click() },
             { label: '⏭ Следующий аудиотрек', hint: 'N', run: () => el.btnAudioNext.click() },
             { label: '⛶ Режим заполнения (cover/contain)', hint: 'C', run: () => { el.fxCoverFit.checked = !el.fxCoverFit.checked; el.fxCoverFit.dispatchEvent(new Event('change')); } },
         ];
@@ -250,8 +257,19 @@
         C.$('btn-load-more').onclick = () => G.appendNextPage();
         C.$('btn-reveal').onclick = (e) => { e.stopPropagation(); G.revealItem(state.items[state.currentIdx]); };
         C.$('btn-open-palette').onclick = openPalette;
+        C.$('btn-open-help').onclick = () => el.helpModal.classList.add('open');
+        C.$('btn-player-help').onclick = (e) => { e.stopPropagation(); el.helpModal.classList.add('open'); };
+        C.$('btn-close-help').onclick = () => el.helpModal.classList.remove('open');
+        el.helpModal.addEventListener('click', (e) => { if (e.target === el.helpModal) el.helpModal.classList.remove('open'); });
         C.$('btn-open-series').onclick = () => G.openSeriesModal();
         C.$('btn-open-folder-modal').onclick = openFolderModal;
+        el.btnScrollTop.onclick = () => el.galleryScreen.scrollTo({ top: 0, behavior: 'smooth' });
+        el.galleryScreen.addEventListener('scroll', () => {
+            el.btnScrollTop.classList.toggle('show', el.galleryScreen.scrollTop > 480);
+        }, { passive: true });
+        if (el.btnReaderWidth) el.btnReaderWidth.onclick = (e) => { e.stopPropagation(); P.cycleReaderWidth(); };
+        if (el.btnReaderPrev) el.btnReaderPrev.onclick = (e) => { e.stopPropagation(); P.jumpGroup(-1); if (state.readerMode) P.buildReaderPages(); };
+        if (el.btnReaderNext) el.btnReaderNext.onclick = (e) => { e.stopPropagation(); P.jumpGroup(1); if (state.readerMode) P.buildReaderPages(); };
         el.btnFav.onclick = (e) => { e.stopPropagation(); G.toggleFavoriteItem(state.currentIdx); };
         el.dirLabel.onclick = () => G.openDirInExplorer('');
         el.btnReshuffle.onclick = () => P.reshuffleMix();
@@ -300,6 +318,20 @@
             prefs.audioDuck = el.fxAudioDuck.checked; savePrefs();
             P.setBgAudioDuck(!!P.currentVideoEl());
         };
+        if (el.fxTransition) {
+            el.fxTransition.onchange = () => {
+                prefs.transition = el.fxTransition.value; savePrefs();
+                P.applyTransitionClass();
+            };
+        }
+        if (el.btnAudioPrev) {
+            el.btnAudioPrev.onclick = (e) => {
+                e.stopPropagation();
+                if (!state.bgPlaylist.length) { showToast('В папке audio/ нет треков'); return; }
+                playBgTrack(state.bgIdx - 1, inPlayer());
+                showToast(`♫ ${typeof state.bgPlaylist[state.bgIdx] === 'string' ? '' : state.bgPlaylist[state.bgIdx].name}`);
+            };
+        }
         el.btnAudioNext.onclick = (e) => {
             e.stopPropagation();
             if (!state.bgPlaylist.length) { showToast('В папке audio/ нет треков'); return; }
@@ -307,6 +339,17 @@
             showToast(`♫ ${typeof state.bgPlaylist[state.bgIdx] === 'string' ? '' : state.bgPlaylist[state.bgIdx].name}`);
         };
         el.btnAudioReload.onclick = (e) => { e.stopPropagation(); loadAudioPlaylist(true); };
+        if (el.btnVidSpeed) {
+            const speeds = [0.5, 1, 1.25, 1.5, 2];
+            el.btnVidSpeed.onclick = (e) => {
+                e.stopPropagation();
+                const idx = speeds.indexOf(Number(prefs.vidSpeed || 1));
+                const next = speeds[(idx + 1) % speeds.length];
+                prefs.vidSpeed = next; savePrefs();
+                el.vid1.playbackRate = next; el.vid2.playbackRate = next;
+                el.btnVidSpeed.textContent = `${next}×`;
+            };
+        }
         el.fxWheelFlip.onchange = () => {
             prefs.wheelFlip = el.fxWheelFlip.checked; savePrefs();
             showToast(prefs.wheelFlip ? 'Колесо листает слайды (зум: Ctrl+колесо)' : 'Колесо меняет масштаб');
@@ -516,6 +559,34 @@
         // Модалка дубликатов
         C.$('btn-close-dups').onclick = () => el.dupsModal.classList.remove('open');
         el.dupsModal.addEventListener('click', (e) => { if (e.target === el.dupsModal) el.dupsModal.classList.remove('open'); });
+        if (el.dupsFilter) {
+            el.dupsFilter.addEventListener('click', (e) => {
+                const btn = e.target.closest('button[data-dfilter]');
+                if (!btn) return;
+                G.dupState.filter = btn.dataset.dfilter;
+                G.loadDuplicatesPage(true);
+            });
+        }
+
+        // Автопауза таймера слайдшоу при сворачивании вкладки
+        let pausedByVisibility = false;
+        document.addEventListener('visibilitychange', () => {
+            if (!inPlayer() || state.readerMode) return;
+            if (document.hidden && state.isPlaying) {
+                pausedByVisibility = true;
+                clearTimeout(state.slideTimer);
+                P.resetSlideProgressBar(0);
+            } else if (!document.hidden && pausedByVisibility) {
+                pausedByVisibility = false;
+                if (state.isPlaying && !P.currentVideoEl()) {
+                    P.resetSlideProgressBar(state.speedMs);
+                    const tok = state.playToken;
+                    state.slideTimer = setTimeout(() => {
+                        if (tok === state.playToken && state.isPlaying) P.playMedia(P.nextIndexFrom(state.currentIdx, 1));
+                    }, state.speedMs);
+                }
+            }
+        });
 
         // Палитра (Ctrl+K)
         el.paletteModal.addEventListener('click', (e) => { if (e.target === el.paletteModal) closePalette(); });
@@ -549,6 +620,10 @@
                 return;
             }
             if (el.paletteModal.classList.contains('open')) return;
+            if (el.helpModal.classList.contains('open')) {
+                if (e.key === 'Escape' || e.key === '?') el.helpModal.classList.remove('open');
+                return;
+            }
             if (el.seriesModal.classList.contains('open')) {
                 if (e.key === 'Escape') el.seriesModal.classList.remove('open');
                 return;
@@ -568,6 +643,7 @@
 
             if (!inPlayer()) {
                 if (e.key === '/' && !isTyping) { e.preventDefault(); el.searchInp.focus(); }
+                else if (e.key === '?' && !isTyping) { e.preventDefault(); el.helpModal.classList.add('open'); }
                 else if (e.key.toLowerCase() === 'l' && !isTyping) { e.preventDefault(); G.openSeriesModal(); }
                 else if (e.key === 'Escape' && document.activeElement === el.searchInp) el.searchInp.blur();
                 return;
@@ -575,6 +651,16 @@
 
             if (isTyping) return;
             const k = e.key.toLowerCase();
+
+            if (state.readerMode && (k === 'j' || e.key === 'ArrowDown')) {
+                e.preventDefault(); P.stepReaderPage(1); return;
+            }
+            if (state.readerMode && (k === 'k' || e.key === 'ArrowUp')) {
+                e.preventDefault(); P.stepReaderPage(-1); return;
+            }
+            if (state.readerMode && k === 'w') {
+                e.preventDefault(); P.cycleReaderWidth(); return;
+            }
 
             if (!state.readerMode && (e.key === 'ArrowRight' || k === 'd' || e.key === 'ArrowLeft' || k === 'a')) {
                 if (e.repeat) {
@@ -590,13 +676,14 @@
             if (e.repeat) return;
             P.resetImmersiveTimer();
 
-            if (e.key === 'Escape' || k === 'b') {
+            if (e.key === '?') el.helpModal.classList.add('open');
+            else if (e.key === 'Escape' || k === 'b') {
                 if (state.readerMode) P.toggleReaderMode();
                 else P.closePlayer();
             } else if (k === 'v') P.toggleReaderMode();
             else if (k === 'i') P.toggleInfoHud();
-            else if (e.key === ']') P.jumpGroup(1);
-            else if (e.key === '[') P.jumpGroup(-1);
+            else if (e.key === ']') { P.jumpGroup(1); if (state.readerMode) P.buildReaderPages(); }
+            else if (e.key === '[') { P.jumpGroup(-1); if (state.readerMode) P.buildReaderPages(); }
             else if (k === 's') P.reshuffleMix();
             else if (e.key === ' ' && !state.readerMode) { e.preventDefault(); el.btnTogglePlay.click(); }
             else if (k === 'y' || k === 'f') G.toggleFavoriteItem(state.currentIdx);

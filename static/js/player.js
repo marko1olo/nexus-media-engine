@@ -195,7 +195,9 @@
     let duckRaf = null;
     function setBgAudioDuck(ducked) {
         const targetBase = Math.max(0, Math.min(1, prefs.bgVol / 100));
-        const shouldDuck = !!(ducked && prefs.audioDuck && !el.vid1.muted);
+        const activeVid = currentVideoEl();
+        const isMuted = activeVid ? activeVid.muted : el.vid1.muted;
+        const shouldDuck = !!(ducked && prefs.audioDuck && !isMuted);
         const target = shouldDuck ? targetBase * 0.14 : targetBase;
         if (duckRaf) cancelAnimationFrame(duckRaf);
         const startVol = el.bgAudio.volume;
@@ -308,7 +310,10 @@
         });
         decodedPool.set(k, rec);
         while (decodedPool.size > DECODED_POOL_MAX) {
-            decodedPool.delete(decodedPool.keys().next().value);
+            const oldestKey = decodedPool.keys().next().value;
+            const oldest = decodedPool.get(oldestKey);
+            if (oldest && oldest.img) oldest.img.src = '';
+            decodedPool.delete(oldestKey);
         }
         return rec;
     }
@@ -421,6 +426,22 @@
         playMedia(idx, { skipHistory: true });
     }
 
+    function releaseScrubVideo() {
+        if (!el.scrubVideo) return;
+        el.scrubPreview.style.display = 'none';
+        if (el.scrubVideo.getAttribute('src') || el.scrubVideo.getAttribute('data-src')) {
+            el.scrubVideo.pause();
+            el.scrubVideo.removeAttribute('src');
+            el.scrubVideo.removeAttribute('data-src');
+            el.scrubVideo.load();
+        }
+    }
+
+    function applyTransitionClass() {
+        el.playerScreen.classList.toggle('tx-instant', prefs.transition === 'instant');
+        el.playerScreen.classList.toggle('tx-slide', prefs.transition === 'slide');
+    }
+
     function closePlayer() {
         exitReaderMode(true);
         state.infoHudOpen = false;
@@ -431,6 +452,7 @@
         el.fxPopover.classList.remove('open');
         el.vid1.pause();
         el.vid2.pause();
+        releaseScrubVideo();
         el.bgAudio.pause();
         setBgAudioDuck(false);
         clearTimeout(state.slideTimer);
@@ -578,6 +600,7 @@
             el.vidControls.style.display = 'flex';
             el.filmstrip.classList.add('has-vid');
             nextVid.loop = !!prefs.loopVid;
+            nextVid.playbackRate = Number(prefs.vidSpeed || 1);
             if (nextVid.getAttribute('data-rel') !== item.rel) {
                 nextVid.setAttribute('data-rel', item.rel);
                 nextVid.src = url;
@@ -620,6 +643,7 @@
             }
             el.vidControls.style.display = 'none';
             el.filmstrip.classList.remove('has-vid');
+            releaseScrubVideo();
 
             const curImg = state.activeImgBuf === 1 ? el.img1 : el.img2;
             const nextImg = state.activeImgBuf === 1 ? el.img2 : el.img1;
@@ -677,7 +701,40 @@
     }
 
     // === Вертикальная читалка серий (V) ===
+    let readerObs = null;
+    let readerPagesData = [];
+    const READER_WIDTH_LABELS = { auto: 'Ширина: Авто', compact: 'Ширина: Компакт', full: 'Ширина: Полная' };
+
+    function applyReaderWidth() {
+        const w = prefs.readerWidth || 'auto';
+        el.readerLayer.classList.toggle('width-compact', w === 'compact');
+        el.readerLayer.classList.toggle('width-full', w === 'full');
+        if (el.btnReaderWidth) el.btnReaderWidth.textContent = READER_WIDTH_LABELS[w] || READER_WIDTH_LABELS.auto;
+    }
+
+    function cycleReaderWidth() {
+        const order = ['auto', 'compact', 'full'];
+        const next = order[(order.indexOf(prefs.readerWidth || 'auto') + 1) % order.length];
+        prefs.readerWidth = next;
+        savePrefs();
+        applyReaderWidth();
+    }
+
+    function stepReaderPage(delta) {
+        if (!state.readerMode) return;
+        const boxes = Array.from(el.readerLayer.querySelectorAll('.reader-page'));
+        if (!boxes.length) return;
+        const midY = el.readerLayer.scrollTop + el.readerLayer.clientHeight * 0.25;
+        let curIdx = 0;
+        for (let i = 0; i < boxes.length; i++) {
+            if (boxes[i].offsetTop <= midY + 40) curIdx = i;
+        }
+        const target = Math.max(0, Math.min(boxes.length - 1, curIdx + delta));
+        el.readerLayer.scrollTo({ top: Math.max(0, boxes[target].offsetTop - 72), behavior: 'smooth' });
+    }
+
     function buildReaderPages() {
+        if (readerObs) { readerObs.disconnect(); readerObs = null; }
         const cur = state.items[state.currentIdx];
         let pages = state.items;
         let startOffset = state.currentIdx;
@@ -697,12 +754,14 @@
             pages = state.items.slice(from, to);
             startOffset = state.currentIdx - from;
         }
+        readerPagesData = pages;
         el.readerLayer.innerHTML = '';
         const frag = document.createDocumentFragment();
         let targetEl = null;
         pages.forEach((it, i) => {
             const box = document.createElement('div');
             box.className = 'reader-page';
+            box.dataset.ridx = String(i);
             if (it.kind === 'video') {
                 const v = document.createElement('video');
                 v.src = mediaUrl(it, '/media/stream');
@@ -724,7 +783,24 @@
             frag.appendChild(box);
         });
         el.readerLayer.appendChild(frag);
-        if (targetEl) targetEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+        applyReaderWidth();
+        if (el.readerPos) el.readerPos.textContent = `${startOffset + 1} / ${pages.length}`;
+        if (targetEl) el.readerLayer.scrollTop = Math.max(0, targetEl.offsetTop - 72);
+
+        if (typeof IntersectionObserver === 'function') {
+            readerObs = new IntersectionObserver((entries) => {
+                let best = null;
+                for (const ent of entries) {
+                    if (ent.isIntersecting && (!best || ent.intersectionRatio > best.intersectionRatio)) best = ent;
+                }
+                if (!best) return;
+                const ridx = Number(best.target.dataset.ridx || 0);
+                if (el.readerPos) el.readerPos.textContent = `${ridx + 1} / ${readerPagesData.length}`;
+                const item = readerPagesData[ridx];
+                if (item) saveResume(item, el.sortSel.value, state.activeGroupKey);
+            }, { root: el.readerLayer, threshold: [0.3, 0.6] });
+            el.readerLayer.querySelectorAll('.reader-page').forEach((box) => readerObs.observe(box));
+        }
     }
 
     function enterReaderMode() {
@@ -737,6 +813,7 @@
         el.playerScreen.classList.add('reader-mode');
         el.playerScreen.classList.remove('hide-ui');
         el.readerLayer.style.display = 'flex';
+        if (el.readerBar) el.readerBar.style.display = 'flex';
         el.btnReaderToggle.style.borderColor = 'var(--accent)';
         buildReaderPages();
         ensureParticles();
@@ -744,10 +821,12 @@
 
     function exitReaderMode(silent = false) {
         if (!state.readerMode && el.readerLayer.style.display === 'none') return;
+        if (readerObs) { readerObs.disconnect(); readerObs = null; }
         state.readerMode = false;
         el.playerScreen.classList.remove('reader-mode');
         el.readerLayer.style.display = 'none';
         el.readerLayer.innerHTML = '';
+        if (el.readerBar) el.readerBar.style.display = 'none';
         el.btnReaderToggle.style.borderColor = '';
         if (!silent && inPlayer()) {
             ensureParticles();
@@ -814,6 +893,22 @@
                 const b = document.createElement('span'); b.textContent = v;
                 r.append(a, b);
                 el.infoHud.appendChild(r);
+            }
+            if (info.path) {
+                const act = document.createElement('div');
+                act.className = 'info-hud-actions';
+                const copyBtn = document.createElement('button');
+                copyBtn.className = 'btn-compact';
+                copyBtn.style.height = '26px';
+                copyBtn.textContent = '📋 Копировать путь';
+                copyBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    navigator.clipboard?.writeText(info.path)
+                        .then(() => showToast('Путь скопирован'))
+                        .catch(() => showToast(info.path));
+                };
+                act.appendChild(copyBtn);
+                el.infoHud.appendChild(act);
             }
         } catch (err) {
             if (myTok === infoReqToken) el.infoHud.textContent = 'Не удалось прочитать данные: ' + (err.message || err);
@@ -958,6 +1053,10 @@
         resetImmersiveTimer,
         resetSlideProgressBar,
         setBgAudioDuck,
+        applyTransitionClass,
+        cycleReaderWidth,
+        stepReaderPage,
+        buildReaderPages,
         startPlay,
         closePlayer,
         playMedia,

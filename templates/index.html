@@ -110,7 +110,48 @@
                 <h2 id="dups-modal-title">Точные дубликаты <span id="dups-summary-badge" class="pill-info pill-accent"></span></h2>
                 <button class="btn-ghost btn-icon" id="btn-close-dups" title="Закрыть">✕</button>
             </div>
+            <div class="series-controls" id="dups-controls">
+                <div class="segmented" id="dups-filter">
+                    <button data-dfilter="all" class="active">Все</button>
+                    <button data-dfilter="copy">С «- Copy»</button>
+                    <button data-dfilter="cross_dir">Разные папки</button>
+                    <button data-dfilter="same_dir">В одной папке</button>
+                </div>
+                <span class="modal-panel-sub" id="dups-filter-hint">Клик по миниатюре — открыть в плеере · «В проводнике» — показать файл на диске</span>
+            </div>
             <div class="modal-body" id="dups-body"></div>
+        </div>
+    </div>
+
+    <!-- МОДАЛКА ГОРЯЧИХ КЛАВИШ (?) -->
+    <div id="help-modal" class="modal-backdrop">
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+            <div class="modal-header">
+                <h2 id="help-modal-title">Горячие клавиши</h2>
+                <button class="btn-ghost btn-icon" id="btn-close-help" title="Закрыть">✕</button>
+            </div>
+            <div class="modal-body help-grid">
+                <div class="help-section">
+                    <div class="help-section-title">Галерея</div>
+                    <div class="help-row"><kbd>Ctrl+K</kbd><span>Быстрый переход (папки, серии, миксы)</span></div>
+                    <div class="help-row"><kbd>/</kbd><span>Поиск по имени или подпапке</span></div>
+                    <div class="help-row"><kbd>L</kbd><span>Каталог серий и альбомов</span></div>
+                    <div class="help-row"><kbd>?</kbd><span>Эта справка</span></div>
+                </div>
+                <div class="help-section">
+                    <div class="help-section-title">Плеер и слайдшоу</div>
+                    <div class="help-row"><kbd>← / → · A / D</kbd><span>Листать (удерживай — быстро)</span></div>
+                    <div class="help-row"><kbd>Space</kbd><span>Пауза / пуск слайдшоу</span></div>
+                    <div class="help-row"><kbd>[ / ]</kbd><span>Пред. / след. серия (или Shift+стрелки)</span></div>
+                    <div class="help-row"><kbd>1–6</kbd><span>Переключить микс мгновенно</span></div>
+                    <div class="help-row"><kbd>S / R</kbd><span>Перемешать заново / случайный файл</span></div>
+                    <div class="help-row"><kbd>V</kbd><span>Вертикальная читалка серии</span></div>
+                    <div class="help-row"><kbd>W / J / K</kbd><span>В читалке: ширина / след. / пред. кадр</span></div>
+                    <div class="help-row"><kbd>I / C / H</kbd><span>Инфо о файле / cover-fit / скрыть UI</span></div>
+                    <div class="help-row"><kbd>Y / F · G</kbd><span>Избранное · показать в проводнике</span></div>
+                    <div class="help-row"><kbd>N / M / ±</kbd><span>След. трек / звук видео / скорость</span></div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -140,16 +181,17 @@
                         <button data-kind="gif">GIF</button>
                     </div>
                 </div>
-                <div class="tools-group">
+                <div class="tools-group toolbar-actions-primary">
                     <button id="btn-open-palette" title="Быстрый переход (Ctrl+K)">⌘K</button>
+                    <button id="btn-open-help" class="btn-icon" title="Горячие клавиши (?)">?</button>
                     <button id="btn-open-series" title="Каталог всех серий и альбомов (L)">📚 Серии</button>
                     <button id="btn-open-folder-modal">📂 Папка</button>
                     <button id="btn-start" class="btn-primary">▶ Слайдшоу</button>
                 </div>
             </div>
 
-            <div class="toolbar-row">
-                <div class="tools-group">
+            <div class="toolbar-row toolbar-row-filters">
+                <div class="tools-group toolbar-filters-left">
                     <select id="sel-folder" title="Выбор папки или подпапки"><option value="__all__">✦ Все медиа (загрузка...)</option></select>
                     <select id="sel-sort" title="Режим микса или сортировки">
                         <optgroup label="Миксы и слайдшоу">
@@ -180,7 +222,7 @@
                         <option value="type">По типу</option>
                     </select>
                 </div>
-                <div class="tools-group">
+                <div class="tools-group toolbar-filters-right">
                     <div class="range-pill" title="Размер плитки">
                         <span>Плитка</span>
                         <input type="range" id="inp-tile-size" min="130" max="380" value="220" style="width:90px;">
@@ -210,6 +252,7 @@
             <span id="load-more-status"></span>
             <button id="btn-load-more">Показать ещё</button>
         </div>
+        <button id="btn-scroll-top" class="scroll-top-fab" title="Наверх">↑</button>
     </div>
 
     <!-- ЭКРАН 2: ПЛЕЕР -->
@@ -229,6 +272,12 @@
 
         <!-- ВЕРТИКАЛЬНАЯ ЧИТАЛКА СЕРИЙ (V) -->
         <div id="reader-layer" class="reader-layer" style="display:none;"></div>
+        <div id="reader-bar" class="reader-bar" style="display:none;">
+            <button id="btn-reader-prev" class="btn-compact" title="Предыдущая серия ([)">← Серия</button>
+            <span id="reader-pos" class="reader-pos">1 / 1</span>
+            <button id="btn-reader-width" class="btn-compact" title="Ширина страниц (W)">Ширина: Авто</button>
+            <button id="btn-reader-next" class="btn-compact" title="Следующая серия (])">Серия →</button>
+        </div>
 
         <!-- HUD МЕТАДАННЫХ (I) -->
         <div id="info-hud" class="info-hud" style="display:none;"></div>
@@ -299,15 +348,25 @@
                         <label><span>Заполнять экран (C)</span><input type="checkbox" id="fx-cover-fit"></label>
                         <label><span>Приглушать фон на видео</span><input type="checkbox" id="fx-audio-duck" checked></label>
                         <label><span>Колесо листает (зум: Ctrl)</span><input type="checkbox" id="fx-wheel-flip"></label>
+                        <div class="fx-select-row">
+                            <span>Переход</span>
+                            <select id="fx-transition" class="fx-select">
+                                <option value="fade">Плавный</option>
+                                <option value="slide">Сдвиг</option>
+                                <option value="instant">Мгновенно</option>
+                            </select>
+                        </div>
                         <div class="fx-audio-row">
                             <span id="fx-audio-label" class="fx-audio-label">Аудио: —</span>
                             <div class="fx-audio-btns">
+                                <button id="btn-audio-prev" class="btn-compact" style="height:26px;" title="Предыдущий трек">⏮</button>
                                 <button id="btn-audio-next" class="btn-compact" style="height:26px;" title="Следующий трек (N)">⏭</button>
                                 <button id="btn-audio-reload" class="btn-compact" style="height:26px;" title="Перечитать папку audio/">↻</button>
                             </div>
                         </div>
                     </div>
                 </div>
+                <button id="btn-player-help" class="btn-icon" title="Горячие клавиши (?)">?</button>
                 <button id="btn-fullscreen" title="Полный экран">⛶</button>
             </div>
         </div>
@@ -327,6 +386,7 @@
                     </div>
                 </div>
                 <span class="time-text" id="vid-time-total">0:00</span>
+                <button id="btn-vid-speed" class="btn-compact" style="height:28px; min-width:46px;" title="Скорость воспроизведения">1×</button>
             </div>
 
             <div class="controls-row">

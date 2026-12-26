@@ -2,11 +2,29 @@ from __future__ import annotations
 
 import os
 import re
+import stat as stat_mod
 
 from flask import Response, request, send_file
 
 from .config import STREAM_CHUNK_SIZE, guess_mime
 from .io_utils import win_io_path
+
+
+def _etag_matches(header_val: str | None, etag: str) -> bool:
+    if not header_val:
+        return False
+    target = etag.strip()
+    if target.startswith("W/"):
+        target = target[2:].strip()
+    for part in header_val.split(","):
+        tok = part.strip()
+        if tok == "*":
+            return True
+        if tok.startswith("W/"):
+            tok = tok[2:].strip()
+        if tok == target:
+            return True
+    return False
 
 
 def _stream_file_range(io_path: str, start: int, length: int):
@@ -22,13 +40,17 @@ def _stream_file_range(io_path: str, start: int, length: int):
 
 
 def serve_fast_file(filepath: str, mime_type: str, etag: str, cache_header: str) -> Response:
-    if request.headers.get("If-None-Match") == etag:
+    if _etag_matches(request.headers.get("If-None-Match"), etag):
         resp = Response(status=304)
         resp.headers["ETag"] = etag
         resp.headers["Cache-Control"] = cache_header
         return resp
     io_path = win_io_path(filepath)
-    if not os.path.isfile(io_path):
+    try:
+        st = os.stat(io_path)
+        if not stat_mod.S_ISREG(st.st_mode):
+            raise FileNotFoundError
+    except OSError:
         resp = Response("File not found", status=404)
         resp.headers["Content-Length"] = "14"
         return resp
@@ -41,15 +63,15 @@ def serve_fast_file(filepath: str, mime_type: str, etag: str, cache_header: str)
 
 def serve_stream(filepath: str, cache_header: str = "public, max-age=604800") -> Response:
     io_path = win_io_path(filepath)
-    if not os.path.isfile(io_path):
-        resp = Response("File not found", status=404)
-        resp.headers["Content-Length"] = "14"
-        return resp
     try:
         st = os.stat(io_path)
+        if not stat_mod.S_ISREG(st.st_mode):
+            resp = Response("File not found", status=404)
+            resp.headers["Content-Length"] = "14"
+            return resp
         file_size = st.st_size
         etag = f'"{int(st.st_mtime)}-{file_size}"'
-        if request.headers.get("If-None-Match") == etag:
+        if _etag_matches(request.headers.get("If-None-Match"), etag):
             resp = Response(status=304)
             resp.headers["ETag"] = etag
             resp.headers["Cache-Control"] = cache_header

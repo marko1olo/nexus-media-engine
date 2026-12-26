@@ -262,7 +262,10 @@ def build_blueprint(ctx: NexusContext) -> Blueprint:
         dup_sig = ctx.dups.make_sig(base_dir, stats["total"], stats["total_size"])
         limit = max(1, min(300, request.args.get("limit", 100, type=int)))
         offset = max(0, request.args.get("offset", 0, type=int))
-        return json_response(ctx.dups.groups(dup_sig, limit=limit, offset=offset))
+        filter_mode = request.args.get("filter", "all").strip()
+        if filter_mode not in ("all", "copy", "cross_dir", "same_dir"):
+            filter_mode = "all"
+        return json_response(ctx.dups.groups(dup_sig, limit=limit, offset=offset, filter_mode=filter_mode))
 
     @bp.route("/api/item_info")
     def api_item_info():

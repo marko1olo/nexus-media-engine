@@ -145,7 +145,8 @@
         if (!dups) return;
         if (dups.running) {
             const pct = dups.total > 0 ? Math.round((dups.done / dups.total) * 100) : 0;
-            el.modalDupInfo.textContent = `Хэширование: ${fmtNum(dups.done)} / ${fmtNum(dups.total)} (${pct}%)`;
+            const stageTxt = dups.stage === 'full' ? 'Полная проверка' : 'Частичный хэш';
+            el.modalDupInfo.textContent = `${stageTxt}: ${fmtNum(dups.done)} / ${fmtNum(dups.total)} (${pct}%)`;
             el.dupsPill.style.display = 'inline-flex';
             el.dupsPill.textContent = `Дубликаты: ${pct}%`;
             el.btnDupScan.disabled = true;
@@ -746,28 +747,47 @@
     }
 
     // === Окно дубликатов ===
-    const dupState = { offset: 0, totalGroups: 0, loading: false };
+    const dupState = { offset: 0, totalGroups: 0, filteredGroups: 0, filter: 'all', loading: false };
+    function updateDupFilterCounts(counts) {
+        if (!counts || !el.dupsFilter) return;
+        const labels = {
+            all: 'Все',
+            copy: 'С «- Copy»',
+            cross_dir: 'Разные папки',
+            same_dir: 'В одной папке',
+        };
+        el.dupsFilter.querySelectorAll('button[data-dfilter]').forEach((b) => {
+            const key = b.dataset.dfilter;
+            const c = counts[key];
+            b.textContent = c !== undefined ? `${labels[key] || key} (${fmtNum(c)})` : (labels[key] || key);
+            b.classList.toggle('active', key === dupState.filter);
+        });
+    }
     async function loadDuplicatesPage(reset = false) {
         if (dupState.loading) return;
         dupState.loading = true;
         if (reset) {
             dupState.offset = 0;
             dupState.totalGroups = 0;
+            dupState.filteredGroups = 0;
             el.dupsBody.innerHTML = '<div class="empty-state"><p>Загрузка групп дубликатов...</p></div>';
         }
         try {
-            const d = await fetchJson(`/api/duplicates?limit=60&offset=${dupState.offset}`);
+            const q = new URLSearchParams({ limit: '60', offset: String(dupState.offset), filter: dupState.filter });
+            const d = await fetchJson('/api/duplicates?' + q.toString());
             if (!d.ready) {
                 el.dupsBody.innerHTML = '<div class="empty-state"><p>Сначала запусти поиск дубликатов в окне «Папка».</p></div>';
                 return;
             }
             dupState.totalGroups = d.total_groups;
+            dupState.filteredGroups = d.filtered_groups !== undefined ? d.filtered_groups : d.total_groups;
+            updateDupFilterCounts(d.counts);
             el.dupsSummaryBadge.textContent = `${fmtNum(d.total_groups)} ${pluralRu(d.total_groups, 'группа', 'группы', 'групп')} · ${fmtBytes(d.reclaimable_bytes)}`;
             if (reset) el.dupsBody.innerHTML = '';
             const oldMore = el.dupsBody.querySelector('.dups-more-bar');
             if (oldMore) oldMore.remove();
             if (!d.groups.length && reset) {
-                el.dupsBody.innerHTML = '<div class="empty-state"><p>Дубликатов нет.</p></div>';
+                el.dupsBody.innerHTML = '<div class="empty-state"><p>По этому фильтру дубликатов нет.</p></div>';
                 return;
             }
             const frag = document.createDocumentFragment();
@@ -796,20 +816,43 @@
                     const img = document.createElement('img');
                     img.loading = 'lazy';
                     img.decoding = 'async';
+                    img.title = 'Открыть в плеере для сравнения';
                     img.src = relUrl(it.rel, '/media/thumbnail', 'base');
-                    img.onclick = () => revealItem(it, 'base');
+                    img.onclick = async () => {
+                        el.dupsModal.classList.remove('open');
+                        el.folderModal.classList.remove('open');
+                        if (!it.keep && prefs.hideDups) {
+                            prefs.hideDups = false;
+                            el.chkHideDups.checked = false;
+                            C.savePrefs();
+                            showToast('Показ дубликатов включён для предпросмотра');
+                        }
+                        state.activeGroupKey = '';
+                        state.activeGroupLabel = '';
+                        state.kindFilter = 'all';
+                        state.searchQuery = '';
+                        el.searchInp.value = '';
+                        el.searchClear.classList.remove('visible');
+                        el.kindFilter.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.kind === 'all'));
+                        el.folderSel.value = '__all__';
+                        await loadPlaylist({ openRel: it.rel });
+                    };
                     const info = document.createElement('div');
                     info.className = 'dup-item-info';
                     const nm = document.createElement('div');
                     nm.className = 'dup-item-name';
                     nm.textContent = (it.keep ? '★ ' : '') + it.name;
                     nm.title = it.rel;
+                    const fld = document.createElement('div');
+                    fld.className = 'dup-item-folder';
+                    fld.textContent = it.folder ? `📂 ${it.folder}` : '📂 Корень';
+                    fld.title = it.folder || 'Корень папки';
                     const btn = document.createElement('button');
                     btn.className = 'btn-compact';
                     btn.style.height = '24px';
                     btn.textContent = '📂 В проводнике';
                     btn.onclick = () => revealItem(it, 'base');
-                    info.append(nm, btn);
+                    info.append(nm, fld, btn);
                     card.append(img, info);
                     row.appendChild(card);
                 }
@@ -817,11 +860,11 @@
                 frag.appendChild(wrap);
             }
             dupState.offset += d.groups.length;
-            if (dupState.offset < dupState.totalGroups) {
+            if (dupState.offset < dupState.filteredGroups) {
                 const moreBar = document.createElement('div');
                 moreBar.className = 'load-more-bar dups-more-bar';
                 const moreBtn = document.createElement('button');
-                moreBtn.textContent = `Показать ещё (${fmtNum(dupState.totalGroups - dupState.offset)} групп)`;
+                moreBtn.textContent = `Показать ещё (${fmtNum(dupState.filteredGroups - dupState.offset)} ${pluralRu(dupState.filteredGroups - dupState.offset, 'группа', 'группы', 'групп')})`;
                 moreBtn.onclick = () => loadDuplicatesPage(false);
                 moreBar.appendChild(moreBtn);
                 frag.appendChild(moreBar);
@@ -865,5 +908,7 @@
         loadSeriesCatalog,
         seriesState,
         openDuplicatesModal,
+        loadDuplicatesPage,
+        dupState,
     };
 })();
