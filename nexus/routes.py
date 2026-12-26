@@ -401,7 +401,7 @@ def build_blueprint(ctx: NexusContext) -> Blueprint:
                 return resp
 
         if ext in BROWSER_NATIVE_THUMB_EXTS:
-            return serve_fast_file(abs_path, guess_mime(abs_path), f'"{tkey}"', "public, max-age=604800")
+            return serve_fast_file(abs_path, guess_mime(abs_path), f'"{tkey}"', "public, max-age=604800", sniff_image=True)
 
         etag = f'"{tkey}"'
         if _etag_matches(request.headers.get("If-None-Match"), etag) and ctx.media_cache.has_thumb(tkey):
@@ -420,7 +420,7 @@ def build_blueprint(ctx: NexusContext) -> Blueprint:
             resp = Response("Thumbnail unavailable", status=404)
             resp.headers["Content-Length"] = "21"
             return resp
-        return serve_fast_file(abs_path, guess_mime(abs_path), etag, "private, max-age=600")
+        return serve_fast_file(abs_path, guess_mime(abs_path), etag, "private, max-age=600", sniff_image=True)
 
     @bp.route("/media/stream", methods=["GET", "HEAD"])
     def serve_media():

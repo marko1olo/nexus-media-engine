@@ -23,18 +23,24 @@ from .indexer import FavoritesStore, IndexStore
 from .io_utils import atomic_write_bytes, atomic_write_json, fast_key, load_json, norm_rel, win_io_path
 from .models import MediaItem
 
-try:
-    import cv2
-    import numpy as np
-except ImportError:
-    cv2 = None
-    np = None
+os.environ.setdefault("OPENCV_LOG_LEVEL", "OFF")
+os.environ.setdefault("OPENCV_FFMPEG_LOGLEVEL", "-8")
+os.environ.setdefault("OPENCV_FFMPEG_DEBUG", "0")
 
 try:
-    from PIL import Image, ImageOps
+    import cv2
+    if hasattr(cv2, "setLogLevel"):
+        cv2.setLogLevel(0)
+except ImportError:
+    cv2 = None
+
+try:
+    from PIL import Image, ImageFile, ImageOps
     Image.MAX_IMAGE_PIXELS = 250_000_000
+    ImageFile.LOAD_TRUNCATED_IMAGES = True
 except ImportError:
     Image = None
+    ImageFile = None
     ImageOps = None
 
 FAILED_THUMB_TTL = 600.0
@@ -187,27 +193,6 @@ class MediaCache:
             return False
 
         with self._img_sem:
-            if ext == ".png" and cv2 is not None and np is not None:
-                try:
-                    raw_buf = np.fromfile(io_path, dtype=np.uint8)
-                    arr = cv2.imdecode(raw_buf, cv2.IMREAD_UNCHANGED)
-                    # Only take OpenCV fast path for 8-bit 1/3/4-channel PNGs (16-bit / gray+alpha fall through to Pillow).
-                    if arr is not None and arr.size > 0 and arr.dtype == np.uint8 and (arr.ndim == 2 or (arr.ndim == 3 and arr.shape[2] in (3, 4))):
-                        if arr.ndim == 2:
-                            arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
-                        h, w = arr.shape[:2]
-                        if h > 0 and w > 0:
-                            scale = min(1.0, THUMB_MAX_SIZE / float(max(h, w)))
-                            if scale < 1.0:
-                                arr = cv2.resize(arr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
-                            ok, enc = cv2.imencode(".webp", arr, [int(cv2.IMWRITE_WEBP_QUALITY), 78])
-                            if ok and atomic_write_bytes(tpath, enc.tobytes()):
-                                with self._thumbs_lock:
-                                    self._known_thumbs.add(thumb_key)
-                                return True
-                except Exception:
-                    pass
-
             if not Image:
                 return False
             try:
@@ -232,6 +217,12 @@ class MediaCache:
                         img = img.convert("RGBA")
                     elif img.mode != "RGB":
                         img = img.convert("RGB")
+                    # Fast integer box reduction before BILINEAR thumbnail for huge 2K-8K images
+                    max_dim = max(img.width, img.height)
+                    if max_dim >= THUMB_MAX_SIZE * 4:
+                        factor = min(8, max_dim // (THUMB_MAX_SIZE * 2))
+                        if factor >= 2:
+                            img = img.reduce(factor)
                     img.thumbnail((THUMB_MAX_SIZE, THUMB_MAX_SIZE), Image.Resampling.BILINEAR)
                     bio = BytesIO()
                     img.save(bio, format="WEBP", quality=78, method=0)
@@ -358,7 +349,9 @@ class MediaCache:
             if not todo:
                 return
 
-            with ThreadPoolExecutor(max_workers=IMG_GEN_WORKERS, thread_name_prefix="NexusPW") as pool:
+            # Leave foreground semaphore slots free so live browsing stays instant during full prewarm.
+            prewarm_workers = max(2, IMG_GEN_WORKERS - 4)
+            with ThreadPoolExecutor(max_workers=prewarm_workers, thread_name_prefix="NexusPW") as pool:
                 for i in range(0, len(todo), 64):
                     with self._prewarm_lock:
                         if self._prewarm_state["stop"]:

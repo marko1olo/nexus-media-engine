@@ -39,7 +39,29 @@ def _stream_file_range(io_path: str, start: int, length: int):
             remaining -= len(chunk)
 
 
-def serve_fast_file(filepath: str, mime_type: str, etag: str, cache_header: str) -> Response:
+def _sniff_image_mime(io_path: str, fallback_mime: str) -> str:
+    """Corrects Content-Type when files are misnamed (e.g. JPEG/WebP saved with .png extension) under nosniff."""
+    if not fallback_mime.startswith("image/") or fallback_mime == "image/svg+xml":
+        return fallback_mime
+    try:
+        with open(io_path, "rb") as f:
+            hdr = f.read(16)
+    except OSError:
+        return fallback_mime
+    if hdr.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if hdr.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if hdr[:4] == b"RIFF" and hdr[8:12] == b"WEBP":
+        return "image/webp"
+    if hdr[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if len(hdr) >= 12 and hdr[4:8] == b"ftyp" and hdr[8:12] in (b"avif", b"avis", b"mif1"):
+        return "image/avif"
+    return fallback_mime
+
+
+def serve_fast_file(filepath: str, mime_type: str, etag: str, cache_header: str, sniff_image: bool = False) -> Response:
     if _etag_matches(request.headers.get("If-None-Match"), etag):
         resp = Response(status=304)
         resp.headers["ETag"] = etag
@@ -54,7 +76,8 @@ def serve_fast_file(filepath: str, mime_type: str, etag: str, cache_header: str)
         resp = Response("File not found", status=404)
         resp.headers["Content-Length"] = "14"
         return resp
-    rv = send_file(io_path, mimetype=mime_type, conditional=True, max_age=2592000)
+    eff_mime = _sniff_image_mime(io_path, mime_type) if sniff_image else mime_type
+    rv = send_file(io_path, mimetype=eff_mime, conditional=True, max_age=2592000)
     rv.headers["Cache-Control"] = cache_header
     rv.headers["ETag"] = etag
     rv.headers["X-Content-Type-Options"] = "nosniff"
@@ -77,10 +100,10 @@ def serve_stream(filepath: str, cache_header: str = "public, max-age=604800") ->
             resp.headers["Cache-Control"] = cache_header
             return resp
 
-        mime_type = guess_mime(filepath)
+        mime_type = _sniff_image_mime(io_path, guess_mime(filepath))
         range_header = request.headers.get("Range")
         if not range_header and request.method != "HEAD":
-            return serve_fast_file(filepath, mime_type, etag, cache_header)
+            return serve_fast_file(filepath, mime_type, etag, cache_header, sniff_image=False)
 
         headers_base = {
             "Accept-Ranges": "bytes",

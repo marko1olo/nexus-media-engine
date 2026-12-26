@@ -1,3 +1,9 @@
+import os
+
+os.environ.setdefault("OPENCV_LOG_LEVEL", "OFF")
+os.environ.setdefault("OPENCV_FFMPEG_LOGLEVEL", "-8")
+os.environ.setdefault("OPENCV_FFMPEG_DEBUG", "0")
+
 from nexus import create_app, warmup_background
 from nexus.server import run_http11_server
 

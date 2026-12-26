@@ -1,6 +1,6 @@
 @echo off
 title Immersion Nexus Gallery (Stable Classic)
-color 0C
+color 07
 
 echo ===================================================
 echo     IMMERSION NEXUS CLASSIC (TURBO)
