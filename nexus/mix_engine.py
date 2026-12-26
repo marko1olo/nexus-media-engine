@@ -199,6 +199,7 @@ class MixEngine:
         limit: int,
         seed: int | None,
         hide_dups: bool = False,
+        want_gzip: bool = False,
     ) -> tuple[bytes, bytes | None]:
         if folder == "Все медиа":
             folder = FOLDER_ALL
@@ -229,7 +230,11 @@ class MixEngine:
                 cw = self._wire_cache.get(wire_key)
                 if cw is not None:
                     self._wire_cache.move_to_end(wire_key)
-                    return cw
+                    raw_b, gz_b = cw
+                    if want_gzip and gz_b is None and len(raw_b) > 24576:
+                        gz_b = gzip.compress(raw_b, compresslevel=1)
+                        self._wire_cache[wire_key] = (raw_b, gz_b)
+                    return raw_b, gz_b
 
         sorted_key = (scope, idx_ver, folder, sort_mode, kind_filter, query, include_sub, group_key, eff_seed, dup_sig)
         cached_sorted = None
@@ -300,7 +305,7 @@ class MixEngine:
             }
 
         raw_bytes = json_dumps_bytes(payload)
-        gz_bytes = gzip.compress(raw_bytes, compresslevel=1) if len(raw_bytes) > 24576 else None
+        gz_bytes = gzip.compress(raw_bytes, compresslevel=1) if (want_gzip and len(raw_bytes) > 24576) else None
         if can_cache:
             with self._lock:
                 self._wire_cache[wire_key] = (raw_bytes, gz_bytes)

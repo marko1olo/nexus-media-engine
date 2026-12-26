@@ -314,6 +314,8 @@ def build_blueprint(ctx: NexusContext) -> Blueprint:
         if request.args.get("refresh") in ("1", "true") and folder not in (FOLDER_FAV, "🔥 ИЗБРАННОЕ"):
             ctx.index.refresh(ctx.settings.base_dir, async_persist=True)
 
+        # Skip gzip CPU burn on loopback (1.7 MB transfers in <1 ms locally); compress for LAN/mobile.
+        use_gzip = (not is_local_request()) and ("gzip" in request.headers.get("Accept-Encoding", ""))
         raw_bytes, gz_bytes = ctx.mix_engine.build_playlist(
             folder=folder,
             sort_mode=sort_mode,
@@ -326,8 +328,9 @@ def build_blueprint(ctx: NexusContext) -> Blueprint:
             limit=limit,
             seed=seed,
             hide_dups=hide_dups,
+            want_gzip=use_gzip,
         )
-        return json_bytes_response(raw_bytes, precompressed_gz=gz_bytes)
+        return json_bytes_response(raw_bytes, precompressed_gz=gz_bytes, allow_gzip=use_gzip)
 
     @bp.route("/api/favorite", methods=["POST"])
     def api_favorite():

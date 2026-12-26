@@ -30,6 +30,70 @@
         } catch {}
     }
 
+    function applyMediaFit(mediaEl) {
+        if (!mediaEl) return;
+        const mode = prefs.fitMode || 'contain';
+        el.playerScreen.classList.toggle('cover-fit', mode === 'cover');
+        if (mode !== 'smart') {
+            mediaEl.classList.remove('fit-cover');
+            return;
+        }
+        const mw = mediaEl.tagName === 'VIDEO' ? mediaEl.videoWidth : mediaEl.naturalWidth;
+        const mh = mediaEl.tagName === 'VIDEO' ? mediaEl.videoHeight : mediaEl.naturalHeight;
+        if (!mw || !mh || !window.innerHeight) {
+            mediaEl.classList.remove('fit-cover');
+            return;
+        }
+        const ma = mw / mh;
+        const va = window.innerWidth / window.innerHeight;
+        const ratio = Math.max(ma / va, va / ma);
+        // Only fill screen when proportions are close enough (<= 1.4x) so portraits/comics are never cropped.
+        mediaEl.classList.toggle('fit-cover', ratio <= 1.4);
+    }
+
+    function applyFitToActive() {
+        const mode = prefs.fitMode || 'contain';
+        el.playerScreen.classList.toggle('cover-fit', mode === 'cover');
+        for (const node of [el.img1, el.img2, el.vid1, el.vid2]) {
+            if (node.classList.contains('active')) applyMediaFit(node);
+            else node.classList.remove('fit-cover');
+        }
+    }
+
+    function cycleFitMode() {
+        const order = ['contain', 'smart', 'cover'];
+        const labels = {
+            contain: 'Вписывание: целиком (contain)',
+            smart: 'Вписывание: умный (auto-fit)',
+            cover: 'Вписывание: весь экран (cover)',
+        };
+        const next = order[(order.indexOf(prefs.fitMode || 'contain') + 1) % order.length];
+        prefs.fitMode = next;
+        savePrefs();
+        if (el.fxFitMode) el.fxFitMode.value = next;
+        applyFitToActive();
+        showToast(labels[next]);
+    }
+
+    function toggleQuickZoom() {
+        if (!inPlayer() || state.readerMode) return;
+        if (pz.zoom > 1.05 || pz.cx !== 0 || pz.cy !== 0) resetPanZoom();
+        else { pz.zoom = 2.2; applyPanZoom(); }
+    }
+
+    function stepHistoryBack() {
+        if (!inPlayer() || state.readerMode) return false;
+        while (state.visitHistory.length > 0) {
+            const prevIdx = state.visitHistory.pop();
+            if (prevIdx >= 0 && prevIdx < state.items.length && prevIdx !== state.currentIdx) {
+                if (!state.uiForcedHidden) flashIcon('↩');
+                playMedia(prevIdx, { skipHistory: true });
+                return true;
+            }
+        }
+        return false;
+    }
+
     function startAmbilight(mediaEl) {
         clearInterval(ambilightTimer);
         if (!prefs.ambilight || state.readerMode) return;
@@ -635,14 +699,20 @@
             el.filmstrip.classList.add('has-vid');
             nextVid.loop = !!prefs.loopVid;
             nextVid.playbackRate = Number(prefs.vidSpeed || 1);
+            nextVid.muted = curVid.muted;
+            nextVid.volume = prefs.vidVol / 100;
             if (nextVid.getAttribute('data-rel') !== item.rel) {
                 nextVid.setAttribute('data-rel', item.rel);
                 nextVid.src = url;
             }
             nextVid.currentTime = 0;
             nextVid.classList.add('active');
+            applyMediaFit(nextVid);
             nextVid.onloadeddata = () => {
-                if (myToken === state.playToken && !isFastFlip && nextVid.classList.contains('active')) startAmbilight(nextVid);
+                if (myToken === state.playToken && nextVid.classList.contains('active')) {
+                    applyMediaFit(nextVid);
+                    if (!isFastFlip) startAmbilight(nextVid);
+                }
             };
             nextVid.onerror = () => {
                 if (myToken === state.playToken && nextVid.classList.contains('active')) {
@@ -686,6 +756,7 @@
 
             const applySettledFx = () => {
                 if (myToken !== state.playToken || !nextImg.classList.contains('active')) return;
+                applyMediaFit(nextImg);
                 if (prefs.kenburns) {
                     nextImg.classList.add(`kb-${state.kbCounter % 4}`);
                     state.kbCounter++;
@@ -695,6 +766,7 @@
 
             if (pooled && pooled.ready && !pooled.failed) {
                 nextImg.onload = null; nextImg.onerror = null; nextImg.src = pooled.url;
+                applyMediaFit(nextImg);
             } else {
                 if (item.ext !== '.avif') {
                     nextImg.onload = null; nextImg.onerror = null; nextImg.src = mediaUrl(item, '/media/thumbnail');
@@ -704,12 +776,14 @@
                         if (myToken !== state.playToken || !nextImg.classList.contains('active')) return;
                         if (!pooled.failed) {
                             nextImg.src = pooled.url;
+                            applyMediaFit(nextImg);
                             if (!isFastFlip) startAmbilight(nextImg);
                         } else {
                             showToast(`Не удалось загрузить: ${item.name}`, true);
                         }
                     });
                 } else {
+                    nextImg.onload = () => { if (myToken === state.playToken) applyMediaFit(nextImg); };
                     nextImg.src = url;
                 }
             }
@@ -1065,7 +1139,7 @@
         let resizeTimer = null;
         window.addEventListener('resize', () => {
             clearTimeout(resizeTimer);
-            resizeTimer = setTimeout(resizeCanvases, 120);
+            resizeTimer = setTimeout(() => { resizeCanvases(); if (inPlayer()) applyFitToActive(); }, 120);
         });
         resizeCanvases();
     }
@@ -1088,6 +1162,10 @@
         resetSlideProgressBar,
         setBgAudioDuck,
         applyTransitionClass,
+        applyFitToActive,
+        cycleFitMode,
+        toggleQuickZoom,
+        stepHistoryBack,
         cycleReaderWidth,
         stepReaderPage,
         buildReaderPages,

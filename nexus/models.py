@@ -35,19 +35,33 @@ class MediaItem:
         ext: str,
         mtime: float,
         size: int,
+        base_norm_prefix: str = "",
     ) -> None:
-        rel = f"{cur_rel}/{name}" if cur_rel else name
-        abs_p = os.path.join(base_abs, rel.replace("/", os.sep))
-        nk = fast_key(abs_p)
+        if cur_rel:
+            rel = f"{cur_rel}/{name}"
+            cur_rel_l = cur_rel.lower()
+            name_l = name.lower()
+            if base_norm_prefix:
+                nk = f"{base_norm_prefix}{cur_rel_l.replace('/', os.sep)}{os.sep}{name_l}"
+            else:
+                nk = fast_key(os.path.join(base_abs, rel.replace("/", os.sep)))
+        else:
+            rel = name
+            cur_rel_l = ""
+            name_l = name.lower()
+            if base_norm_prefix:
+                nk = f"{base_norm_prefix}{name_l}"
+            else:
+                nk = fast_key(os.path.join(base_abs, name))
         k = media_kind(ext)
         kc = kind_code(k)
         ei = EXT_ID_MAP.get(ext, 0)
 
         self.rel = rel
         self.name = name
-        self.name_l = name.lower()
+        self.name_l = name_l
         self.folder = cur_rel
-        self.folder_l = cur_rel.lower()
+        self.folder_l = cur_rel_l
         self.ext = ext
         self.ei = ei
         self.kind = k

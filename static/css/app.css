@@ -549,7 +549,7 @@ body:has(#player-screen.zen-ui) #toast-container { opacity: 0 !important; pointe
 
 .fx-wrap { position: relative; }
 .fx-popover {
-    display: none; position: absolute; top: calc(100% + 8px); right: 0; min-width: 235px;
+    display: none; position: absolute; top: calc(100% + 8px); right: 0; min-width: 268px;
     padding: 10px; border-radius: 12px; background: var(--surface-strong);
     border: 1px solid var(--border-strong); box-shadow: 0 16px 36px rgba(0, 0, 0, 0.68);
     z-index: 60; flex-direction: column; gap: 5px;
@@ -563,7 +563,7 @@ body:has(#player-screen.zen-ui) #toast-container { opacity: 0 !important; pointe
 .fx-popover input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
 .fx-select-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 5px 8px; font-size: 13px;
+    padding: 5px 8px; font-size: 13px; white-space: nowrap;
 }
 .fx-select { height: 28px; font-size: 12px; padding: 0 22px 0 8px; max-width: 125px; }
 .fx-audio-row {
@@ -575,7 +575,8 @@ body:has(#player-screen.zen-ui) #toast-container { opacity: 0 !important; pointe
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .fx-audio-btns { display: flex; gap: 4px; flex-shrink: 0; }
-#player-screen.cover-fit .media-asset { object-fit: cover; }
+#player-screen.cover-fit .media-asset,
+#player-screen .media-asset.fit-cover { object-fit: cover; }
 
 .filmstrip-container {
     position: absolute; bottom: 88px; left: 0; right: 0; height: 66px; z-index: 24;

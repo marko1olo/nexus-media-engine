@@ -147,7 +147,8 @@
                     <div class="help-row"><kbd>S / R</kbd><span>Перемешать заново / случайный файл</span></div>
                     <div class="help-row"><kbd>V</kbd><span>Вертикальная читалка серии</span></div>
                     <div class="help-row"><kbd>W / J / K</kbd><span>В читалке: ширина / след. / пред. кадр</span></div>
-                    <div class="help-row"><kbd>I / C / H</kbd><span>Инфо / cover-fit / чистый экран (0 UI)</span></div>
+                    <div class="help-row"><kbd>I / C / H</kbd><span>Инфо / масштаб (целиком·умный·экран) / чистый экран</span></div>
+                    <div class="help-row"><kbd>Z / Backspace</kbd><span>Зум 1×↔2.2× / назад по истории</span></div>
                     <div class="help-row"><kbd>Y / F · G</kbd><span>Избранное · показать в проводнике</span></div>
                     <div class="help-row"><kbd>N / M / ±</kbd><span>След. трек / звук видео / скорость</span></div>
                 </div>
@@ -354,9 +355,16 @@
                         <label><span>Эквалайзер музыки</span><input type="checkbox" id="fx-viz" checked></label>
                         <label><span>Случайный переход</span><input type="checkbox" id="fx-shuffle-next"></label>
                         <label><span>Зацикливать видео</span><input type="checkbox" id="fx-loop-vid"></label>
-                        <label><span>Заполнять экран (C)</span><input type="checkbox" id="fx-cover-fit"></label>
                         <label><span>Приглушать фон на видео</span><input type="checkbox" id="fx-audio-duck" checked></label>
                         <label><span>Колесо листает (зум: Ctrl)</span><input type="checkbox" id="fx-wheel-flip"></label>
+                        <div class="fx-select-row">
+                            <span>Вписывание (C)</span>
+                            <select id="fx-fit-mode" class="fx-select">
+                                <option value="contain">Целиком</option>
+                                <option value="smart">Умный</option>
+                                <option value="cover">Весь экран</option>
+                            </select>
+                        </div>
                         <div class="fx-select-row">
                             <span>Переход</span>
                             <select id="fx-transition" class="fx-select">

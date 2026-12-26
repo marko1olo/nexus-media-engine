@@ -28,7 +28,7 @@
         el.fxViz.checked = !!prefs.viz;
         el.fxShuffleNext.checked = !!prefs.shuffleNext;
         el.fxLoopVid.checked = !!prefs.loopVid;
-        el.fxCoverFit.checked = !!prefs.coverFit;
+        if (el.fxFitMode) el.fxFitMode.value = prefs.fitMode || 'contain';
         el.fxAudioDuck.checked = prefs.audioDuck !== false;
         if (el.fxTransition) el.fxTransition.value = prefs.transition || 'fade';
         el.fxWheelFlip.checked = !!prefs.wheelFlip;
@@ -38,7 +38,7 @@
         el.vid2.playbackRate = Number(prefs.vidSpeed || 1);
         el.ambilight.classList.toggle('off', !prefs.ambilight);
         el.vizCanvas.classList.toggle('off', !prefs.viz);
-        el.playerScreen.classList.toggle('cover-fit', !!prefs.coverFit);
+        P.applyFitToActive();
         P.applyTransitionClass();
         G.syncReshuffleButtons();
     }
@@ -109,7 +109,7 @@
             { label: '❓ Горячие клавиши', hint: '?', run: () => el.helpModal.classList.add('open') },
             { label: '⏮ Предыдущий аудиотрек', hint: 'audio', run: () => el.btnAudioPrev && el.btnAudioPrev.click() },
             { label: '⏭ Следующий аудиотрек', hint: 'N', run: () => el.btnAudioNext.click() },
-            { label: '⛶ Режим заполнения (cover/contain)', hint: 'C', run: () => { el.fxCoverFit.checked = !el.fxCoverFit.checked; el.fxCoverFit.dispatchEvent(new Event('change')); } },
+            { label: '⛶ Вписывание (целиком / умный / экран)', hint: 'C', run: () => P.cycleFitMode() },
         ];
         if (state.config && Array.isArray(state.config.folders)) {
             for (const f of state.config.folders) {
@@ -313,11 +313,14 @@
             prefs.loopVid = el.fxLoopVid.checked; savePrefs();
             el.vid1.loop = prefs.loopVid; el.vid2.loop = prefs.loopVid;
         };
-        el.fxCoverFit.onchange = () => {
-            prefs.coverFit = el.fxCoverFit.checked; savePrefs();
-            el.playerScreen.classList.toggle('cover-fit', prefs.coverFit);
-            showToast(prefs.coverFit ? 'Режим: заполнять экран (cover)' : 'Режим: целиком (contain)');
-        };
+        if (el.fxFitMode) {
+            el.fxFitMode.onchange = () => {
+                prefs.fitMode = el.fxFitMode.value; savePrefs();
+                P.applyFitToActive();
+                const labels = { contain: 'целиком', smart: 'умный auto-fit', cover: 'весь экран' };
+                showToast(`Вписывание: ${labels[prefs.fitMode] || prefs.fitMode}`);
+            };
+        }
         el.fxAudioDuck.onchange = () => {
             prefs.audioDuck = el.fxAudioDuck.checked; savePrefs();
             P.setBgAudioDuck(!!P.currentVideoEl());
@@ -693,10 +696,10 @@
             else if (k === 'r') P.jumpRandom();
             else if (k === 'g') G.revealItem(state.items[state.currentIdx]);
             else if (k === 'm') el.btnVidMute.click();
-            else if (k === 'c') {
-                el.fxCoverFit.checked = !el.fxCoverFit.checked;
-                el.fxCoverFit.dispatchEvent(new Event('change'));
-            } else if (k === 'n') {
+            else if (k === 'z') P.toggleQuickZoom();
+            else if (e.key === 'Backspace') { e.preventDefault(); P.stepHistoryBack(); }
+            else if (k === 'c') P.cycleFitMode();
+            else if (k === 'n') {
                 el.btnAudioNext.click();
             } else if (e.key >= '1' && e.key <= '6') {
                 const modeMap = {

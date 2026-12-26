@@ -21,7 +21,7 @@
         viz: true,
         shuffleNext: false,
         loopVid: false,
-        coverFit: false,
+        fitMode: 'contain',
         audioDuck: true,
         transition: 'fade',
         vidSpeed: 1,
@@ -33,7 +33,11 @@
     function loadPrefs() {
         try {
             const raw = localStorage.getItem(PREF_KEY);
-            return raw ? { ...defaultPrefs, ...JSON.parse(raw) } : { ...defaultPrefs };
+            const merged = raw ? { ...defaultPrefs, ...JSON.parse(raw) } : { ...defaultPrefs };
+            if (!['contain', 'smart', 'cover'].includes(merged.fitMode)) {
+                merged.fitMode = merged.coverFit ? 'cover' : 'contain';
+            }
+            return merged;
         } catch {
             return { ...defaultPrefs };
         }
@@ -111,6 +115,7 @@
         lastKeyFlipAt: 0,
         lastDir: 1,
         shuffleQueue: [],
+        favOverrides: null,
         fastFlipTimer: null,
         settleTimer: null,
         visitHistory: [],
@@ -227,7 +232,7 @@
         fxViz: $('fx-viz'),
         fxShuffleNext: $('fx-shuffle-next'),
         fxLoopVid: $('fx-loop-vid'),
-        fxCoverFit: $('fx-cover-fit'),
+        fxFitMode: $('fx-fit-mode'),
         fxAudioDuck: $('fx-audio-duck'),
         fxTransition: $('fx-transition'),
         fxAudioLabel: $('fx-audio-label'),

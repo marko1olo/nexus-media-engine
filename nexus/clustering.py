@@ -36,68 +36,82 @@ TIME_BURST_MAX = 16
 
 def detect_series_candidate(folder: str, name: str) -> tuple[str, str, int | None] | None:
     """Detects natural series/albums across Pixiv, subfolders, TG bursts, CharaStudio, numbered sets."""
-    m = _PIXIV_PAGE_RE.search(name)
-    if m:
-        pid = m.group(1)
-        return f"pixiv:{pid}", f"Pixiv #{pid}", int(m.group(2))
+    if "_p" in name or "-p" in name or "_P" in name or "-P" in name:
+        m = _PIXIV_PAGE_RE.search(name)
+        if m:
+            pid = m.group(1)
+            return f"pixiv:{pid}", f"Pixiv #{pid}", int(m.group(2))
 
     if folder:
-        return f"dir:{folder}", folder.rsplit("/", 1)[-1], None
+        slash = folder.rfind("/")
+        return f"dir:{folder}", (folder[slash + 1:] if slash >= 0 else folder), None
 
-    stem = _COPY_SUFFIX_RE.sub("", os.path.splitext(name)[0]).strip()
+    dot = name.rfind(".")
+    stem = name[:dot] if dot > 0 else name
+    if "copy" in stem.lower() and "-" in stem:
+        stem = _COPY_SUFFIX_RE.sub("", stem).strip()
+    else:
+        stem = stem.strip()
+    if not stem:
+        return None
 
-    m = _PIXIV_ILLUST_RE.match(stem)
-    if m:
-        pid = m.group(1)
-        return f"illust:{pid}", f"Pixiv #{pid}", int(m.group(2) + m.group(3))
+    stem_l = stem.lower()
+    if stem_l.startswith("illust_"):
+        m = _PIXIV_ILLUST_RE.match(stem)
+        if m:
+            pid = m.group(1)
+            return f"illust:{pid}", f"Pixiv #{pid}", int(m.group(2) + m.group(3))
+    elif stem_l.startswith("yande.re "):
+        m = _YANDERE_RE.match(stem)
+        if m:
+            yid = m.group(1)
+            return f"yandere:{yid}", f"Yande.re #{yid}", None
+    elif stem_l.startswith("photo_"):
+        m = _TG_PHOTO_RE.match(stem)
+        if m:
+            idx_num, date_s, hh_s, mm_s, _ = m.groups()
+            slot_mm = (int(mm_s) // 5) * 5
+            slot_key = f"{date_s}_{hh_s}-{slot_mm:02d}"
+            return f"tg:{slot_key}", f"TG {date_s} {hh_s}:{slot_mm:02d}", int(idx_num)
+    elif stem_l.startswith("charastudio-"):
+        m = _CHARA_RE.match(stem)
+        if m:
+            date_s, hh_s, mm_s, ss_s = m.groups()
+            return f"chara:{date_s}", f"CharaStudio {date_s}", int(hh_s + mm_s + ss_s)
 
-    m = _YANDERE_RE.match(stem)
-    if m:
-        yid = m.group(1)
-        return f"yandere:{yid}", f"Yande.re #{yid}", None
-
-    m = _TG_PHOTO_RE.match(stem)
-    if m:
-        idx_num, date_s, hh_s, mm_s, _ = m.groups()
-        slot_mm = (int(mm_s) // 5) * 5
-        slot_key = f"{date_s}_{hh_s}-{slot_mm:02d}"
-        return f"tg:{slot_key}", f"TG {date_s} {hh_s}:{slot_mm:02d}", int(idx_num)
-
-    m = _CHARA_RE.match(stem)
-    if m:
-        date_s, hh_s, mm_s, ss_s = m.groups()
-        return f"chara:{date_s}", f"CharaStudio {date_s}", int(hh_s + mm_s + ss_s)
-
-    m = _PAREN_NUM_RE.match(stem)
-    if m:
-        prefix_raw = m.group(1).strip(" _-+")
-        prefix_base = os.path.splitext(prefix_raw)[0].strip(" _-+")
-        prefix_l = prefix_base.lower()
-        if (
-            len(prefix_l) >= 3
-            and not prefix_l.isdigit()
-            and not _HEX_HASH_RE.fullmatch(prefix_l)
-            and prefix_l not in _GENERIC_SERIES_PREFIXES
-            and not prefix_l.startswith(("photo_", "video_", "gemini_generated_image"))
-            and not re.search(r"\d{4}-\d{2}-\d{2}$", prefix_l)
-        ):
-            return f"num:{prefix_l}", prefix_base, int(m.group(2))
-
-    m = _TRAIL_NUM_RE.match(stem)
-    if m:
-        num = int(m.group(2))
-        prefix_raw = m.group(1).strip(" _-+")
-        prefix_l = prefix_raw.lower()
-        if (
-            num <= 500
-            and len(prefix_l) >= 3
-            and not prefix_l.isdigit()
-            and not _HEX_HASH_RE.fullmatch(prefix_l)
-            and prefix_l not in _GENERIC_SERIES_PREFIXES
-            and not prefix_l.startswith(("photo_", "video_", "gemini_generated_image", "illust_"))
-            and not re.search(r"\d{4}-\d{2}-\d{2}", prefix_l)
-        ):
-            return f"num:{prefix_l}", prefix_raw, num
+    last_ch = stem[-1]
+    if last_ch == ")" and "(" in stem:
+        m = _PAREN_NUM_RE.match(stem)
+        if m:
+            prefix_raw = m.group(1).strip(" _-+")
+            pdot = prefix_raw.rfind(".")
+            prefix_base = (prefix_raw[:pdot] if pdot > 0 else prefix_raw).strip(" _-+")
+            prefix_l = prefix_base.lower()
+            if (
+                len(prefix_l) >= 3
+                and not prefix_l.isdigit()
+                and not _HEX_HASH_RE.fullmatch(prefix_l)
+                and prefix_l not in _GENERIC_SERIES_PREFIXES
+                and not prefix_l.startswith(("photo_", "video_", "gemini_generated_image"))
+                and not re.search(r"\d{4}-\d{2}-\d{2}$", prefix_l)
+            ):
+                return f"num:{prefix_l}", prefix_base, int(m.group(2))
+    elif "0" <= last_ch <= "9":
+        m = _TRAIL_NUM_RE.match(stem)
+        if m:
+            num = int(m.group(2))
+            prefix_raw = m.group(1).strip(" _-+")
+            prefix_l = prefix_raw.lower()
+            if (
+                num <= 500
+                and len(prefix_l) >= 3
+                and not prefix_l.isdigit()
+                and not _HEX_HASH_RE.fullmatch(prefix_l)
+                and prefix_l not in _GENERIC_SERIES_PREFIXES
+                and not prefix_l.startswith(("photo_", "video_", "gemini_generated_image", "illust_"))
+                and not re.search(r"\d{4}-\d{2}-\d{2}", prefix_l)
+            ):
+                return f"num:{prefix_l}", prefix_raw, num
 
     return None
 
@@ -238,21 +252,23 @@ def build_group_wire_meta(
         return None
     groups_table: list[list[Any]] = []
     group_id_to_idx: dict[str, int] = {}
-    g_refs: list[Any] = []
+    g_refs: list[Any] = [0] * len(window)
+    meta_get = meta_map.get
+    idx_get = group_id_to_idx.get
+    tbl_append = groups_table.append
     has_any = False
-    for it in window:
-        info = meta_map.get(it.rel)
-        if not info:
-            g_refs.append(0)
+    for i, it in enumerate(window):
+        info = meta_get(it.rel)
+        if info is None:
             continue
         has_any = True
         gkey, glabel, pos1, gtotal = info
-        gi = group_id_to_idx.get(gkey)
+        gi = idx_get(gkey)
         if gi is None:
             gi = len(groups_table) + 1
             group_id_to_idx[gkey] = gi
-            groups_table.append([gkey, glabel, gtotal])
-        g_refs.append([gi, pos1])
+            tbl_append([gkey, glabel, gtotal])
+        g_refs[i] = [gi, pos1]
     if not has_any:
         return None
     return groups_table, g_refs

@@ -71,15 +71,15 @@ def load_json(target_path: str, default: Any) -> Any:
         return default
 
 
-def json_bytes_response(raw: bytes, status: int = 200, precompressed_gz: bytes | None = None) -> Response:
-    accept_enc = request.headers.get("Accept-Encoding", "")
+def json_bytes_response(raw: bytes, status: int = 200, precompressed_gz: bytes | None = None, allow_gzip: bool = True) -> Response:
+    accept_enc = request.headers.get("Accept-Encoding", "") if allow_gzip else ""
     if precompressed_gz is not None and "gzip" in accept_enc:
         resp = Response(precompressed_gz, status=status, mimetype="application/json")
         resp.headers["Content-Encoding"] = "gzip"
         resp.headers["Vary"] = "Accept-Encoding"
         resp.headers["Content-Length"] = str(len(precompressed_gz))
         return resp
-    if len(raw) > 24576 and "gzip" in accept_enc:
+    if allow_gzip and len(raw) > 24576 and "gzip" in accept_enc:
         gz = gzip.compress(raw, compresslevel=1)
         resp = Response(gz, status=status, mimetype="application/json")
         resp.headers["Content-Encoding"] = "gzip"
@@ -165,7 +165,8 @@ def is_local_request() -> bool:
 
 def natural_key(text: str) -> tuple[tuple[int, int | str], ...]:
     parts = _NAT_SPLIT_RE.split(text.lower())
-    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in parts if p)
+    # re.split with one capturing group always alternates: even=text, odd=digits
+    return tuple((1, p) if not (i & 1) else (0, int(p)) for i, p in enumerate(parts) if p)
 
 
 def make_thumb_key(norm_key: str, mtime: float, size: int, thumb_max_size: int) -> str:

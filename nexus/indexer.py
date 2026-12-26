@@ -140,6 +140,7 @@ def rebuild_folders_and_stats(
 def scan_directory_recursive(base_dir: str) -> tuple[str, list[MediaItem], dict[str, MediaItem], list[dict[str, Any]], dict[str, Any]]:
     t0 = time.perf_counter()
     base_abs = os.path.normpath(os.path.abspath(base_dir))
+    base_norm_prefix = fast_key(base_abs).rstrip(os.sep) + os.sep
     base_io = win_io_path(base_abs)
 
     items: list[MediaItem] = []
@@ -188,7 +189,7 @@ def scan_directory_recursive(base_dir: str) -> tuple[str, list[MediaItem], dict[
                             if ext not in ALLOWED_EXTENSIONS:
                                 continue
                             st = entry.stat(follow_symlinks=False)
-                            items.append(MediaItem(base_abs, cur_rel, name, ext, st.st_mtime, st.st_size))
+                            items.append(MediaItem(base_abs, cur_rel, name, ext, st.st_mtime, st.st_size, base_norm_prefix))
                     except OSError:
                         errors += 1
         except OSError:
@@ -388,15 +389,21 @@ class IndexStore:
 
         t0 = time.perf_counter()
         base_abs = os.path.normpath(os.path.abspath(cached_base))
+        base_norm_prefix = fast_key(base_abs).rstrip(os.sep) + os.sep
         items: list[MediaItem] = []
         by_rel: dict[str, MediaItem] = {}
+        append_item = items.append
         for row in rows:
             if not isinstance(row, list) or len(row) != 4:
                 continue
             rel, ext, mtime, size = row
-            cur_rel, name = rel.rsplit("/", 1) if "/" in rel else ("", rel)
-            rec = MediaItem(base_abs, cur_rel, name, ext, float(mtime), int(size))
-            items.append(rec)
+            slash = rel.rfind("/")
+            if slash >= 0:
+                cur_rel, name = rel[:slash], rel[slash + 1:]
+            else:
+                cur_rel, name = "", rel
+            rec = MediaItem(base_abs, cur_rel, name, ext, float(mtime), int(size), base_norm_prefix)
+            append_item(rec)
             by_rel[rel] = rec
 
         extra_dirs = set(raw.get("dirs", [])) if isinstance(raw.get("dirs"), list) else set()

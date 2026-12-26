@@ -261,6 +261,7 @@
         state.totalItemsHint = d.total;
         state.visitHistory = [];
         state.shuffleQueue = [];
+        state.favOverrides = new Map();
         el.totalCount.textContent = fmtNum(d.total);
         if (d.subfolder_count > 0) {
             el.subCountPill.style.display = 'inline-flex';
@@ -353,6 +354,13 @@
                 .then((fullData) => {
                     if (myGen !== state.loadGen) return fullData;
                     const fullItems = decodeCompactPayload(fullData);
+                    if (state.favOverrides && state.favOverrides.size > 0) {
+                        for (let i = 0; i < fullItems.length; i++) {
+                            const ov = state.favOverrides.get(fullItems[i].rel);
+                            if (ov !== undefined) fullItems[i].fav = ov;
+                        }
+                    }
+                    state.favOverrides = null;
                     state.items = fullItems;
                     state.totalItemsHint = fullData.total;
                     updateLoadMoreUI();
@@ -609,6 +617,7 @@
                 body: JSON.stringify({ scope: state.scope, rel: item.rel, mode: 'toggle' }),
             });
             item.fav = !!d.fav;
+            if (state.favOverrides) state.favOverrides.set(item.rel, item.fav);
             if (btnEl) {
                 btnEl.classList.toggle('pinned', item.fav);
                 btnEl.textContent = item.fav ? '❤' : '🤍';
