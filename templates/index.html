@@ -584,10 +584,57 @@
             position: absolute; inset: 0;
             opacity: 0;
             pointer-events: none;
-            transition: opacity 0.75s ease-in-out;
+            transition: opacity 0.42s ease-out;
             transform-origin: center center;
         }
         .media-asset.active { opacity: 1; pointer-events: auto; }
+        #player-screen.fast-flip .media-asset { transition: none !important; }
+
+        /* Тонкая линия прогресса слайдшоу */
+        #slide-progress {
+            position: absolute;
+            left: 0; right: 0; bottom: 0;
+            height: 3px;
+            background: rgba(255, 255, 255, 0.08);
+            z-index: 35;
+            pointer-events: none;
+            opacity: 0.9;
+        }
+        #slide-progress-fill {
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(90deg, var(--accent), #ff7aa6);
+            transform-origin: left center;
+            transform: scaleX(0);
+            will-change: transform;
+        }
+
+        .now-series {
+            cursor: pointer;
+            color: #c4b5fd;
+            background: rgba(139, 92, 246, 0.2);
+            border: 1px solid rgba(167, 139, 250, 0.4);
+            padding: 1px 7px;
+            border-radius: 5px;
+            max-width: 260px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            transition: background 0.14s, color 0.14s;
+        }
+        .now-series:hover {
+            background: rgba(139, 92, 246, 0.36);
+            color: #fff;
+        }
+        .pill-clear {
+            cursor: pointer;
+            background: rgba(139, 92, 246, 0.2);
+            border-color: rgba(167, 139, 250, 0.45);
+            color: #ddd6fe;
+        }
+        .pill-clear:hover {
+            background: rgba(139, 92, 246, 0.38);
+            color: #fff;
+        }
 
         @keyframes kb-0 { 0% { transform: scale(1.0) translate(0, 0); } 100% { transform: scale(1.13) translate(1.2%, 0.8%); } }
         @keyframes kb-1 { 0% { transform: scale(1.12) translate(-1%, -0.6%); } 100% { transform: scale(1.0) translate(0, 0); } }
@@ -951,19 +998,30 @@
             <div class="toolbar-row">
                 <div class="tools-group">
                     <select id="sel-folder" title="Выбор папки или подпапки"><option>Загрузка...</option></select>
-                    <select id="sel-sort" title="Сортировка">
-                        <option value="newest">Новые</option>
-                        <option value="oldest">Старые</option>
-                        <option value="random">Случайно</option>
-                        <option value="az">A–Z</option>
-                        <option value="za">Z–A</option>
-                        <option value="size_desc">Крупные</option>
-                        <option value="size_asc">Мелкие</option>
-                        <option value="folder">По папке</option>
-                        <option value="flow">Flow (по цвету)</option>
+                    <select id="sel-sort" title="Режим микса или сортировки">
+                        <optgroup label="Миксы и слайдшоу">
+                            <option value="series_mix">🎲 Случайные серии</option>
+                            <option value="series_only">📚 Только серии (2+)</option>
+                            <option value="smart_semi">✨ Полурандом (умный)</option>
+                            <option value="time_burst">🕒 Сессии по времени</option>
+                            <option value="folder_mix">📁 Микс по папкам</option>
+                            <option value="random">🔀 Случайно</option>
+                        </optgroup>
+                        <optgroup label="Сортировка">
+                            <option value="newest">Новые</option>
+                            <option value="oldest">Старые</option>
+                            <option value="az">A–Z (натурально)</option>
+                            <option value="za">Z–A (натурально)</option>
+                            <option value="size_desc">Крупные</option>
+                            <option value="size_asc">Мелкие</option>
+                            <option value="folder">По папке</option>
+                            <option value="flow">Flow (по цвету)</option>
+                        </optgroup>
                     </select>
+                    <button id="btn-reshuffle" class="btn-icon" title="Перемешать заново (S)" style="display:none;">🔀</button>
                     <select id="sel-group" title="Группировка в сетке">
                         <option value="none">Без групп</option>
+                        <option value="series">По сериям</option>
                         <option value="folder">По папкам</option>
                         <option value="date">По дате</option>
                         <option value="type">По типу</option>
@@ -983,6 +1041,7 @@
         <div class="status-strip">
             <div class="status-metrics">
                 <span>Показано: <strong id="total-count">0</strong></span>
+                <span id="active-group-pill" class="pill-info pill-clear" style="display:none;" title="Нажми, чтобы показать все файлы"></span>
                 <span id="sub-count-pill" class="pill-info pill-accent" style="display:none;"></span>
                 <span id="stats-detail"></span>
                 <span id="flow-progress-pill" class="pill-info" style="display:none;"></span>
@@ -1024,25 +1083,36 @@
                 <div class="now-meta">
                     <span id="now-index">0 / 0</span>
                     <span id="now-size"></span>
+                    <span id="now-series" class="now-series" style="display:none;" title="Открыть только эту серию (или [ / ] для перехода между сериями)"></span>
                     <span id="now-folder" class="now-folder" style="display:none;"></span>
                 </div>
             </div>
 
             <div class="tools-group">
                 <button id="btn-reset-cam" style="display:none;" title="Сбросить масштаб">🎯 100%</button>
+                <button id="btn-player-reshuffle" title="Перемешать заново (S)" style="display:none;">🔀</button>
                 <button id="btn-reveal" title="Показать файл в проводнике (G)">📂</button>
                 <button id="btn-player-random" title="Случайный файл (R)">🎲</button>
                 <button id="btn-favorite" title="В избранное / убрать (Y / F)">🤍 Избранное</button>
-                <select id="player-sel-sort" title="Сортировка" style="max-width:140px;">
-                    <option value="newest">Новые</option>
-                    <option value="oldest">Старые</option>
-                    <option value="random">Случайно</option>
-                    <option value="az">A–Z</option>
-                    <option value="za">Z–A</option>
-                    <option value="size_desc">Крупные</option>
-                    <option value="size_asc">Мелкие</option>
-                    <option value="folder">По папке</option>
-                    <option value="flow">Flow (по цвету)</option>
+                <select id="player-sel-sort" title="Режим микса или сортировки" style="max-width:170px;">
+                    <optgroup label="Миксы и слайдшоу">
+                        <option value="series_mix">🎲 Случайные серии</option>
+                        <option value="series_only">📚 Только серии (2+)</option>
+                        <option value="smart_semi">✨ Полурандом (умный)</option>
+                        <option value="time_burst">🕒 Сессии по времени</option>
+                        <option value="folder_mix">📁 Микс по папкам</option>
+                        <option value="random">🔀 Случайно</option>
+                    </optgroup>
+                    <optgroup label="Сортировка">
+                        <option value="newest">Новые</option>
+                        <option value="oldest">Старые</option>
+                        <option value="az">A–Z (натурально)</option>
+                        <option value="za">Z–A (натурально)</option>
+                        <option value="size_desc">Крупные</option>
+                        <option value="size_asc">Мелкие</option>
+                        <option value="folder">По папке</option>
+                        <option value="flow">Flow (по цвету)</option>
+                    </optgroup>
                 </select>
                 <div class="range-pill" title="Интервал слайдшоу">
                     <span>⏱</span>
@@ -1061,8 +1131,9 @@
                         <label><span>Частицы bokeh</span><input type="checkbox" id="fx-particles" checked></label>
                         <label><span>Ken Burns (зум)</span><input type="checkbox" id="fx-kenburns" checked></label>
                         <label><span>Эквалайзер музыки</span><input type="checkbox" id="fx-viz" checked></label>
-                        <label><span>Случайный порядок</span><input type="checkbox" id="fx-shuffle-next"></label>
+                        <label><span>Случайный переход</span><input type="checkbox" id="fx-shuffle-next"></label>
                         <label><span>Зацикливать видео</span><input type="checkbox" id="fx-loop-vid"></label>
+                        <label><span>Колесо листает (зум: Ctrl)</span><input type="checkbox" id="fx-wheel-flip"></label>
                     </div>
                 </div>
                 <button id="btn-fullscreen" title="Полный экран">⛶</button>
@@ -1092,6 +1163,7 @@
                 <button id="btn-next" title="Следующий (→ / D / RB)">Вперёд →</button>
             </div>
         </div>
+        <div id="slide-progress"><div id="slide-progress-fill"></div></div>
     </div>
 
     <audio id="bg-audio" preload="none"></audio>
@@ -1103,6 +1175,8 @@
         const PAGE_SIZE = 120;
         const FILMSTRIP_RADIUS = 38;
         const PREF_KEY = 'nexus_classic_prefs_v1';
+        const MIX_MODES = new Set(['random', 'series_mix', 'series_only', 'folder_mix', 'time_burst', 'smart_semi']);
+        const DECODED_POOL_MAX = 10;
 
         const defaultPrefs = {
             tileSize: 220,
@@ -1117,6 +1191,7 @@
             viz: true,
             shuffleNext: false,
             loopVid: false,
+            wheelFlip: false,
         };
 
         function loadPrefs() {
@@ -1162,6 +1237,15 @@
             playlistAbort: null,
             fullLoadPromise: null,
             totalItemsHint: 0,
+            mixSeed: Math.floor(Math.random() * 1_000_000_000),
+            activeGroupKey: '',
+            activeGroupLabel: '',
+            playToken: 0,
+            lastFlipAt: 0,
+            lastKeyFlipAt: 0,
+            fastFlipTimer: null,
+            settleTimer: null,
+            visitHistory: [],
         };
 
         const el = {
@@ -1179,12 +1263,15 @@
             searchClear: document.getElementById('btn-clear-search'),
             kindFilter: document.getElementById('kind-filter'),
             totalCount: document.getElementById('total-count'),
+            activeGroupPill: document.getElementById('active-group-pill'),
             subCountPill: document.getElementById('sub-count-pill'),
             statsDetail: document.getElementById('stats-detail'),
             flowPill: document.getElementById('flow-progress-pill'),
             prewarmPill: document.getElementById('prewarm-progress-pill'),
             modalCacheInfo: document.getElementById('modal-cache-info'),
             btnPrewarmToggle: document.getElementById('btn-prewarm-toggle'),
+            btnReshuffle: document.getElementById('btn-reshuffle'),
+            btnPlayerReshuffle: document.getElementById('btn-player-reshuffle'),
             dirLabel: document.getElementById('current-dir-label'),
             tileSizeInp: document.getElementById('inp-tile-size'),
             folderModal: document.getElementById('folder-modal'),
@@ -1205,7 +1292,9 @@
             nowName: document.getElementById('now-name'),
             nowIndex: document.getElementById('now-index'),
             nowSize: document.getElementById('now-size'),
+            nowSeries: document.getElementById('now-series'),
             nowFolder: document.getElementById('now-folder'),
+            slideProgressFill: document.getElementById('slide-progress-fill'),
             btnFav: document.getElementById('btn-favorite'),
             btnResetCam: document.getElementById('btn-reset-cam'),
             btnTogglePlay: document.getElementById('btn-toggle-play'),
@@ -1233,6 +1322,7 @@
             fxViz: document.getElementById('fx-viz'),
             fxShuffleNext: document.getElementById('fx-shuffle-next'),
             fxLoopVid: document.getElementById('fx-loop-vid'),
+            fxWheelFlip: document.getElementById('fx-wheel-flip'),
         };
 
         // === Утилиты ===
@@ -1291,8 +1381,25 @@
             el.fxViz.checked = !!prefs.viz;
             el.fxShuffleNext.checked = !!prefs.shuffleNext;
             el.fxLoopVid.checked = !!prefs.loopVid;
+            el.fxWheelFlip.checked = !!prefs.wheelFlip;
             el.ambilight.classList.toggle('off', !prefs.ambilight);
             el.vizCanvas.classList.toggle('off', !prefs.viz);
+            syncReshuffleButtons();
+        }
+
+        function syncReshuffleButtons() {
+            const show = MIX_MODES.has(el.sortSel.value);
+            el.btnReshuffle.style.display = show ? 'inline-flex' : 'none';
+            el.btnPlayerReshuffle.style.display = show ? 'inline-flex' : 'none';
+        }
+
+        function syncActiveGroupPill() {
+            if (state.activeGroupKey) {
+                el.activeGroupPill.style.display = 'inline-flex';
+                el.activeGroupPill.textContent = `Серия: ${state.activeGroupLabel || state.activeGroupKey} ✕`;
+            } else {
+                el.activeGroupPill.style.display = 'none';
+            }
         }
 
         // === API ===
@@ -1307,13 +1414,15 @@
             if (d.fmt !== 'compact' || !Array.isArray(d.rows)) return d.items || [];
             const exts = d.exts || [];
             const kinds = ['image', 'gif', 'video'];
+            const groups = Array.isArray(d.groups) ? d.groups : null;
+            const gArr = Array.isArray(d.g) ? d.g : null;
             const rows = d.rows;
             const out = new Array(rows.length);
             for (let i = 0; i < rows.length; i++) {
                 const r = rows[i];
                 const rel = r[0];
                 const slash = rel.lastIndexOf('/');
-                out[i] = {
+                const rec = {
                     rel,
                     folder: slash >= 0 ? rel.slice(0, slash) : '',
                     name: slash >= 0 ? rel.slice(slash + 1) : rel,
@@ -1323,6 +1432,17 @@
                     size: r[4],
                     fav: r[5] === 1,
                 };
+                if (groups && gArr && gArr[i]) {
+                    const gref = gArr[i];
+                    const gmeta = groups[gref[0] - 1];
+                    if (gmeta) {
+                        rec.gk = gmeta[0];
+                        rec.gl = gmeta[1];
+                        rec.gt = gmeta[2];
+                        rec.gp = gref[1];
+                    }
+                }
+                out[i] = rec;
             }
             return out;
         }
@@ -1485,6 +1605,7 @@
                 `видео ${fmtNum(stats.videos)}`,
             ];
             if (stats.gifs > 0) parts.push(`GIF ${fmtNum(stats.gifs)}`);
+            if (stats.series_count > 0) parts.push(`серий ${fmtNum(stats.series_count)}`);
             parts.push(fmtBytes(stats.total_size));
             if (stats.scan_ms) parts.push(`${(stats.scan_ms / 1000).toFixed(2)} с`);
             el.statsDetail.textContent = '· ' + parts.join(' · ');
@@ -1515,18 +1636,24 @@
             const controller = new AbortController();
             state.playlistAbort = controller;
 
+            const sortVal = el.sortSel.value || 'newest';
+            syncReshuffleButtons();
+            syncActiveGroupPill();
+
             const baseParams = new URLSearchParams({
                 folder: el.folderSel.value || '__all__',
-                sort: el.sortSel.value || 'newest',
+                sort: sortVal,
                 kind: state.kindFilter,
                 q: state.searchQuery,
                 subfolders: el.chkSubfolders.checked ? '1' : '0',
                 fmt: 'compact',
             });
+            if (MIX_MODES.has(sortVal)) baseParams.set('seed', String(state.mixSeed));
+            if (state.activeGroupKey) baseParams.set('group_key', state.activeGroupKey);
             if (opts.refresh) baseParams.set('refresh', '1');
 
-            const isRandom = (el.sortSel.value || 'newest') === 'random';
-            const needFullImmediately = !!keepIdxPath || el.groupSel.value !== 'none' || isRandom;
+            // Благодаря детерминированному seed ВСЕ миксы поддерживают мгновенную 2-фазную загрузку!
+            const needFullImmediately = !!keepIdxPath || el.groupSel.value !== 'none';
 
             if (!keepIdxPath) {
                 el.gallery.innerHTML = '<div class="empty-state"><p>Загрузка...</p></div>';
@@ -1540,24 +1667,25 @@
                     const d = await p;
                     if (myGen !== state.loadGen) return;
                     applyPlaylistData(d, keepIdxPath, true);
+                    if (opts.startAtZero && state.items.length) playMedia(0, { skipHistory: true });
                     return;
                 }
 
-                // Фаза 1: мгновенный первый экран (180 элементов, ~8 КБ!)
+                // Фаза 1: мгновенный первый экран (120 элементов, ~7–10 КБ!)
                 const firstParams = new URLSearchParams(baseParams);
                 firstParams.set('offset', '0');
                 firstParams.set('limit', String(PAGE_SIZE));
                 const first = await fetchJson('/api/playlist?' + firstParams.toString(), { signal: controller.signal });
                 if (myGen !== state.loadGen) return;
                 applyPlaylistData(first, null, true);
+                if (opts.startAtZero && state.items.length) playMedia(0, { skipHistory: true });
 
-                // Если все файлы уже поместились в первую страницу — вторая фаза не нужна
                 if (first.total <= (first.rows ? first.rows.length : 0)) {
                     state.fullLoadPromise = Promise.resolve(first);
                     return;
                 }
 
-                // Фаза 2: тихая догрузка полного компактного списка в фоне без перерисовки сетки
+                // Фаза 2: тихая догрузка полного списка с ТЕМ ЖЕ seed (100% совпадение порядка!)
                 const fullP = fetchJson('/api/playlist?' + baseParams.toString(), { signal: controller.signal })
                     .then((fullData) => {
                         if (myGen !== state.loadGen) return fullData;
@@ -1565,12 +1693,16 @@
                         state.items = fullItems;
                         state.totalItemsHint = fullData.total;
                         updateLoadMoreUI();
-                        // Тихо прогреваем следующие 120 миниатюр
-                        prefetchThumbBatch(fullItems.slice(state.renderedCount, state.renderedCount + PAGE_SIZE));
-                        // Если пользователь уже успел доскроллить до конца 1-й страницы — сразу дорисовываем
-                        if (!inPlayer() && el.loadMoreBar.style.display !== 'none') {
-                            const rect = el.loadMoreBar.getBoundingClientRect();
-                            if (rect.top < window.innerHeight + 600) appendNextPage();
+                        if (inPlayer()) {
+                            updateNowPlaying();
+                            renderFilmstrip();
+                            preloadAround(state.currentIdx);
+                        } else {
+                            prefetchThumbBatch(fullItems.slice(state.renderedCount, state.renderedCount + PAGE_SIZE));
+                            if (el.loadMoreBar.style.display !== 'none') {
+                                const rect = el.loadMoreBar.getBoundingClientRect();
+                                if (rect.top < window.innerHeight + 600) appendNextPage();
+                            }
                         }
                         return fullData;
                     })
@@ -1590,6 +1722,7 @@
             state.baseDir = d.base_dir || state.baseDir;
             state.items = decodeCompactPayload(d);
             state.totalItemsHint = d.total;
+            state.visitHistory = [];
             el.totalCount.textContent = fmtNum(d.total);
             if (d.subfolder_count > 0) {
                 el.subCountPill.style.display = 'inline-flex';
@@ -1647,6 +1780,7 @@
         // === Рендер сетки (инкрементальный, все 24k+ доступны) ===
         function groupKeyForItem(item) {
             const mode = el.groupSel.value;
+            if (mode === 'series') return item.gl || 'Одиночные кадры';
             if (mode === 'folder') return item.folder || 'Корень папки';
             if (mode === 'date') return fmtMonth(item.time);
             if (mode === 'type') {
@@ -1686,7 +1820,13 @@
                 }
                 const entries = [];
                 const keys = Array.from(buckets.keys());
-                if (groupMode === 'folder') {
+                if (groupMode === 'series') {
+                    keys.sort((a, b) => {
+                        if (a === 'Одиночные кадры') return 1;
+                        if (b === 'Одиночные кадры') return -1;
+                        return (counts.get(b) || 0) - (counts.get(a) || 0) || a.localeCompare(b, 'ru');
+                    });
+                } else if (groupMode === 'folder') {
                     keys.sort((a, b) => {
                         if (a === 'Корень папки') return 1;
                         if (b === 'Корень папки') return -1;
@@ -1737,18 +1877,28 @@
                         }
                         state.lastRenderedGroup = gKey;
                         const header = document.createElement('div');
-                        header.className = 'group-header' + (groupMode === 'folder' && item.folder ? ' clickable' : '');
+                        const isSeriesClick = groupMode === 'series' && !!item.gk;
+                        const isFolderClick = groupMode === 'folder' && !!item.folder;
+                        header.className = 'group-header' + ((isFolderClick || isSeriesClick) ? ' clickable' : '');
                         const title = document.createElement('span');
                         title.className = 'group-title';
-                        title.textContent = (groupMode === 'folder' ? '📁 ' : '') + gKey;
+                        title.textContent = (groupMode === 'folder' ? '📁 ' : isSeriesClick ? '📚 ' : '') + gKey;
                         const cnt = document.createElement('span');
                         cnt.className = 'group-count';
                         cnt.textContent = `${fmtNum(groupCounts ? groupCounts.get(gKey) : 0)} шт.`;
                         header.append(title, cnt);
-                        if (groupMode === 'folder' && item.folder) {
+                        if (isFolderClick) {
                             header.title = 'Показать только эту папку';
                             header.onclick = () => {
+                                state.activeGroupKey = '';
                                 el.folderSel.value = item.folder;
+                                loadPlaylist();
+                            };
+                        } else if (isSeriesClick) {
+                            header.title = 'Открыть только эту серию';
+                            header.onclick = () => {
+                                state.activeGroupKey = item.gk;
+                                state.activeGroupLabel = item.gl || gKey;
                                 loadPlaylist();
                             };
                         }
@@ -2094,6 +2244,13 @@
         el.mediaLayer.addEventListener('wheel', (e) => {
             if (!inPlayer()) return;
             e.preventDefault();
+            if (prefs.wheelFlip && !e.ctrlKey && pz.zoom === 1) {
+                const now = performance.now();
+                if (now - state.lastKeyFlipAt < 85) return;
+                state.lastKeyFlipAt = now;
+                stepMedia(e.deltaY > 0 ? 1 : -1);
+                return;
+            }
             const factor = e.deltaY < 0 ? 1.16 : 0.86;
             pz.zoom = Math.min(8, Math.max(1, pz.zoom * factor));
             if (pz.zoom === 1) { pz.cx = 0; pz.cy = 0; }
@@ -2273,39 +2430,132 @@
             updateFavButtonUI();
         }
 
-        // Пул предзагрузки для плеера: +1, +2 и -1
-        const preloadPool = [new Image(), new Image(), new Image()];
-        function preloadNext(idx) {
-            const len = state.items.length;
-            if (len < 2) return;
-            const targets = [
-                (idx + 1) % len,
-                (idx + 2) % len,
-                (idx - 1 + len) % len,
-            ];
-            let slot = 0;
-            for (let t = 0; t < targets.length; t++) {
-                const candidate = state.items[targets[t]];
-                if (!candidate) continue;
-                const url = mediaUrl(candidate, '/media/stream');
-                if (t === 0 && candidate.kind === 'video') {
-                    const inactive = state.activeVidBuf === 1 ? el.vid2 : el.vid1;
-                    if (inactive.getAttribute('data-rel') !== candidate.rel) {
-                        inactive.setAttribute('data-rel', candidate.rel);
-                        inactive.src = url;
-                    }
-                } else if (candidate.kind !== 'video' && slot < preloadPool.length) {
-                    preloadPool[slot].src = url;
-                    slot++;
-                }
+        // === Прогресс слайдшоу (GPU scaleX, без setInterval) ===
+        function resetSlideProgressBar(runMs) {
+            const bar = el.slideProgressFill;
+            if (!bar) return;
+            bar.style.transition = 'none';
+            bar.style.transform = 'scaleX(0)';
+            if (runMs > 0) {
+                // Force single style flush for clean CSS transition start
+                void bar.offsetWidth;
+                bar.style.transition = `transform ${runMs}ms linear`;
+                bar.style.transform = 'scaleX(1)';
             }
         }
 
-        async function startPlay(idx, autoPlay = true) {
-            if (!state.items.length) return;
-            if (state.fullLoadPromise) {
-                try { await state.fullLoadPromise; } catch {}
+        // === Плеер + DecodedImagePool (0 мс переключение без чёрных вспышек!) ===
+        const decodedPool = new Map(); // key (scope:rel) -> { img, ready, url, promise }
+        function poolKey(item) { return `${state.scope}:${item.rel}`; }
+        function ensureDecoded(item) {
+            if (!item || item.kind === 'video') return null;
+            const k = poolKey(item);
+            const existing = decodedPool.get(k);
+            if (existing) {
+                decodedPool.delete(k);
+                decodedPool.set(k, existing);
+                return existing;
             }
+            const url = mediaUrl(item, '/media/stream');
+            const im = new Image();
+            im.decoding = 'async';
+            const rec = { img: im, ready: false, failed: false, url, promise: null };
+            im.src = url;
+            rec.promise = (typeof im.decode === 'function' ? im.decode() : new Promise((res, rej) => {
+                im.onload = res; im.onerror = rej;
+            })).then(() => {
+                rec.ready = true;
+            }).catch(() => {
+                // Некоторые форматы (напр. animated gif) могут бросить decode — проверяем complete
+                if (im.complete && im.naturalWidth > 0) rec.ready = true;
+                else rec.failed = true;
+            });
+            decodedPool.set(k, rec);
+            while (decodedPool.size > DECODED_POOL_MAX) {
+                const oldestKey = decodedPool.keys().next().value;
+                decodedPool.delete(oldestKey);
+            }
+            return rec;
+        }
+
+        function preloadAround(idx) {
+            const len = state.items.length;
+            if (len < 2) return;
+            const offsets = [1, -1, 2, 3, 4, -2];
+            const thumbSlice = [];
+            let vidPreloaded = false;
+            for (const off of offsets) {
+                const c = state.items[(idx + off + len) % len];
+                if (!c) continue;
+                if (c.kind === 'video') {
+                    if (off === 1 && !vidPreloaded) {
+                        vidPreloaded = true;
+                        const inactive = state.activeVidBuf === 1 ? el.vid2 : el.vid1;
+                        if (inactive.getAttribute('data-rel') !== c.rel) {
+                            inactive.setAttribute('data-rel', c.rel);
+                            inactive.src = mediaUrl(c, '/media/stream');
+                        }
+                    }
+                } else {
+                    ensureDecoded(c);
+                }
+                if (c.ext !== '.avif') thumbSlice.push(c);
+            }
+            // Тихо прогреваем WebP-миниатюры ближайших соседей (полезно после R / ] / series_mix)
+            if (thumbSlice.length) {
+                fetch('/api/prefetch_thumbs', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ scope: state.scope, rels: thumbSlice.map(x => x.rel) }),
+                }).catch(() => {});
+            }
+        }
+
+        function updatePlayUI() {
+            if (state.isPlaying) {
+                el.btnTogglePlay.textContent = '⏸ Пауза';
+                el.btnTogglePlay.classList.add('btn-primary');
+                el.pauseBadge.classList.remove('show');
+                resetImmersiveTimer();
+            } else {
+                el.btnTogglePlay.textContent = '▶ Пуск';
+                el.btnTogglePlay.classList.remove('btn-primary');
+                el.pauseBadge.classList.add('show');
+                resetSlideProgressBar(0);
+                clearTimeout(hideUiTimer);
+                document.body.style.cursor = 'default';
+                if (!state.uiForcedHidden) el.playerScreen.classList.remove('hide-ui');
+            }
+        }
+
+        function updateNowPlaying() {
+            const it = state.items[state.currentIdx];
+            if (!it) return;
+            el.nowName.textContent = it.name;
+            el.nowName.title = it.name;
+            el.nowIndex.textContent = `${fmtNum(state.currentIdx + 1)} / ${fmtNum(state.items.length)}`;
+            el.nowSize.textContent = `· ${fmtBytes(it.size)}`;
+            if (it.gk && it.gl) {
+                el.nowSeries.style.display = 'inline-block';
+                const posPart = (it.gp && it.gt) ? ` · ${it.gp}/${it.gt}` : '';
+                el.nowSeries.textContent = `${it.gl}${posPart}`;
+                el.nowSeries.title = state.activeGroupKey
+                    ? 'Показана только эта серия. Нажми, чтобы вернуть все'
+                    : 'Нажми, чтобы открыть только эту серию ([ / ] — переход по сериям)';
+            } else {
+                el.nowSeries.style.display = 'none';
+            }
+            if (it.folder && (!it.gk || !it.gk.startsWith('dir:'))) {
+                el.nowFolder.style.display = 'inline-block';
+                el.nowFolder.textContent = it.folder;
+                el.nowFolder.title = it.folder;
+            } else {
+                el.nowFolder.style.display = 'none';
+            }
+            updateFavButtonUI();
+        }
+
+        function startPlay(idx, autoPlay = true) {
             if (!state.items.length) return;
             state.uiForcedHidden = false;
             el.galleryScreen.classList.remove('active');
@@ -2317,18 +2567,22 @@
             state.isPlaying = autoPlay;
             updatePlayUI();
             ensureParticles();
-            playMedia(idx);
+            playMedia(idx, { skipHistory: true });
         }
 
         function closePlayer() {
             el.playerScreen.classList.remove('active');
+            el.playerScreen.classList.remove('fast-flip');
             el.galleryScreen.classList.add('active');
             el.fxPopover.classList.remove('open');
             el.vid1.pause(); el.vid2.pause();
             el.bgAudio.pause();
             clearTimeout(state.slideTimer);
+            clearTimeout(state.fastFlipTimer);
+            clearTimeout(state.settleTimer);
             clearInterval(ambilightTimer);
             clearTimeout(hideUiTimer);
+            resetSlideProgressBar(0);
             document.body.style.cursor = 'default';
             if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
             resetPanZoom();
@@ -2343,9 +2597,79 @@
             }
             return (cur + delta + state.items.length) % state.items.length;
         }
-        function stepMedia(delta) {
-            flashIcon(delta < 0 ? '⏮' : '⏭');
+
+        function stepMedia(delta, opts = {}) {
+            if (!state.items.length) return;
+            // История для «Назад» в случайном / полурандомном режиме
+            if (delta < 0 && prefs.shuffleNext && state.visitHistory.length > 0) {
+                const prevIdx = state.visitHistory.pop();
+                if (prevIdx >= 0 && prevIdx < state.items.length) {
+                    if (!opts.quiet) flashIcon('⏮');
+                    playMedia(prevIdx, { skipHistory: true });
+                    return;
+                }
+            }
+            if (!opts.quiet) flashIcon(delta < 0 ? '⏮' : '⏭');
             playMedia(nextIndexFrom(state.currentIdx, delta));
+        }
+
+        function jumpGroup(delta) {
+            const len = state.items.length;
+            if (len < 2) return;
+            const curKey = (state.items[state.currentIdx] && state.items[state.currentIdx].gk) || `__s:${state.currentIdx}`;
+            let idx = state.currentIdx;
+            if (delta > 0) {
+                for (let step = 1; step < len; step++) {
+                    const ni = (idx + step) % len;
+                    const nk = (state.items[ni] && state.items[ni].gk) || `__s:${ni}`;
+                    if (nk !== curKey && state.items[ni].gk) {
+                        playMedia(ni);
+                        showToast(`Серия: ${state.items[ni].gl} (${state.items[ni].gt} шт.)`);
+                        return;
+                    }
+                }
+            } else {
+                // Сначала на начало текущей серии, если не на 1-м кадре, иначе на предыдущую
+                let i = idx;
+                while (i > 0 && state.items[i - 1] && state.items[i - 1].gk === curKey) i--;
+                if (i !== idx) {
+                    playMedia(i);
+                    return;
+                }
+                for (let step = 1; step < len; step++) {
+                    const ni = (i - step + len) % len;
+                    const it = state.items[ni];
+                    if (it && it.gk && it.gk !== curKey) {
+                        let start = ni;
+                        while (start > 0 && state.items[start - 1] && state.items[start - 1].gk === it.gk) start--;
+                        playMedia(start);
+                        showToast(`Серия: ${it.gl} (${it.gt} шт.)`);
+                        return;
+                    }
+                }
+            }
+            stepMedia(delta);
+        }
+
+        function reshuffleMix() {
+            if (!MIX_MODES.has(el.sortSel.value)) {
+                el.sortSel.value = 'series_mix';
+                el.playerSortSel.value = 'series_mix';
+                prefs.sort = 'series_mix';
+                savePrefs();
+            }
+            state.mixSeed = Math.floor(Math.random() * 1_000_000_000);
+            state.visitHistory = [];
+            const labels = {
+                series_mix: 'Случайные серии',
+                series_only: 'Только серии',
+                smart_semi: 'Полурандом (умный)',
+                time_burst: 'Сессии по времени',
+                folder_mix: 'Микс по папкам',
+                random: 'Случайный порядок',
+            };
+            showToast(`🔀 Перемешано: ${labels[el.sortSel.value] || el.sortSel.value}`);
+            loadPlaylist({ startAtZero: inPlayer() });
         }
 
         async function jumpRandom() {
@@ -2362,21 +2686,41 @@
             node.classList.remove('kb-0', 'kb-1', 'kb-2', 'kb-3');
         }
 
-        function playMedia(idx) {
+        function playMedia(idx, opts = {}) {
             if (!state.items.length) return;
             if (idx < 0) idx = state.items.length - 1;
             if (idx >= state.items.length) idx = 0;
+
+            if (!opts.skipHistory && state.currentIdx !== idx && state.items[state.currentIdx]) {
+                state.visitHistory.push(state.currentIdx);
+                if (state.visitHistory.length > 300) state.visitHistory.shift();
+            }
+
+            const now = performance.now();
+            const isFastFlip = (now - state.lastFlipAt) < 260;
+            state.lastFlipAt = now;
+            if (isFastFlip) {
+                el.playerScreen.classList.add('fast-flip');
+                clearTimeout(state.fastFlipTimer);
+                state.fastFlipTimer = setTimeout(() => el.playerScreen.classList.remove('fast-flip'), 220);
+            } else {
+                el.playerScreen.classList.remove('fast-flip');
+            }
+
+            const myToken = ++state.playToken;
             state.currentIdx = idx;
 
             clearTimeout(state.slideTimer);
+            clearTimeout(state.settleTimer);
             clearInterval(ambilightTimer);
+            resetSlideProgressBar(0);
             resetPanZoom();
             updateNowPlaying();
             renderFilmstrip();
 
             const item = state.items[idx];
             const url = mediaUrl(item, '/media/stream');
-            preloadNext(idx);
+            preloadAround(idx);
 
             if (item.kind === 'video') {
                 el.img1.classList.remove('active'); clearKbClasses(el.img1);
@@ -2395,25 +2739,30 @@
                 }
                 nextVid.currentTime = 0;
                 nextVid.classList.add('active');
-                nextVid.onloadeddata = () => { if (nextVid.classList.contains('active')) startAmbilight(nextVid); };
+                nextVid.onloadeddata = () => {
+                    if (myToken === state.playToken && !isFastFlip && nextVid.classList.contains('active')) {
+                        startAmbilight(nextVid);
+                    }
+                };
                 nextVid.onerror = () => {
-                    if (nextVid.classList.contains('active')) {
+                    if (myToken === state.playToken && nextVid.classList.contains('active')) {
                         showToast(`Не удалось воспроизвести видео: ${item.name}`, true);
                         if (state.isPlaying && state.items.length > 1) {
-                            state.slideTimer = setTimeout(() => stepMedia(1), 1600);
+                            state.slideTimer = setTimeout(() => stepMedia(1, { quiet: true }), 1400);
                         }
                     }
                 };
                 nextVid.onended = () => {
-                    if (!prefs.loopVid && state.isPlaying) playMedia(nextIndexFrom(state.currentIdx, 1));
+                    if (!prefs.loopVid && state.isPlaying && myToken === state.playToken) {
+                        playMedia(nextIndexFrom(state.currentIdx, 1));
+                    }
                 };
                 if (state.isPlaying) nextVid.play().catch(() => {});
 
                 curVid.classList.remove('active');
-                setTimeout(() => { if (!curVid.classList.contains('active')) curVid.pause(); }, 800);
+                setTimeout(() => { if (!curVid.classList.contains('active')) curVid.pause(); }, isFastFlip ? 0 : 450);
                 state.activeVidBuf = state.activeVidBuf === 1 ? 2 : 1;
             } else {
-                // Сбрасываем неактивные видео-буферы, если следующий слайд — не видео (экономим десятки МБ RAM)
                 const nextIt = state.items[(idx + 1) % state.items.length];
                 const keepPreloadRel = nextIt && nextIt.kind === 'video' ? nextIt.rel : null;
                 for (const v of [el.vid1, el.vid2]) {
@@ -2430,25 +2779,61 @@
 
                 const curImg = state.activeImgBuf === 1 ? el.img1 : el.img2;
                 const nextImg = state.activeImgBuf === 1 ? el.img2 : el.img1;
+                const pooled = ensureDecoded(item);
 
-                nextImg.onload = () => { if (nextImg.classList.contains('active')) startAmbilight(nextImg); };
-                nextImg.onerror = () => {
-                    if (nextImg.classList.contains('active')) showToast(`Не удалось загрузить: ${item.name}`, true);
-                };
-                nextImg.src = url;
                 clearKbClasses(nextImg);
-                if (prefs.kenburns) {
-                    const kbCls = `kb-${state.kbCounter % 4}`;
-                    state.kbCounter++;
-                    requestAnimationFrame(() => nextImg.classList.add(kbCls));
+                const applySettledFx = () => {
+                    if (myToken !== state.playToken || !nextImg.classList.contains('active')) return;
+                    if (prefs.kenburns) {
+                        nextImg.classList.add(`kb-${state.kbCounter % 4}`);
+                        state.kbCounter++;
+                    }
+                    startAmbilight(nextImg);
+                };
+
+                if (pooled && pooled.ready && !pooled.failed) {
+                    // Мгновенный показ из уже декодированного кэша (< 1 кадра!)
+                    nextImg.onload = null;
+                    nextImg.onerror = null;
+                    nextImg.src = pooled.url;
+                } else {
+                    // Прогрессивный показ: мгновенно отдаём готовый WebP-превью, затем тихо подменяем на оригинал
+                    if (item.ext !== '.avif') {
+                        nextImg.onload = null;
+                        nextImg.onerror = null;
+                        nextImg.src = mediaUrl(item, '/media/thumbnail');
+                    }
+                    if (pooled && pooled.promise) {
+                        pooled.promise.then(() => {
+                            if (myToken !== state.playToken || !nextImg.classList.contains('active')) return;
+                            if (!pooled.failed) {
+                                nextImg.src = pooled.url;
+                                if (!isFastFlip) startAmbilight(nextImg);
+                            } else {
+                                showToast(`Не удалось загрузить: ${item.name}`, true);
+                            }
+                        });
+                    } else {
+                        nextImg.src = url;
+                    }
                 }
+
                 nextImg.classList.add('active');
                 curImg.classList.remove('active');
-                setTimeout(() => { if (!curImg.classList.contains('active')) clearKbClasses(curImg); }, 850);
+                if (isFastFlip) {
+                    clearKbClasses(curImg);
+                    state.settleTimer = setTimeout(applySettledFx, 160);
+                } else {
+                    requestAnimationFrame(applySettledFx);
+                    setTimeout(() => { if (!curImg.classList.contains('active')) clearKbClasses(curImg); }, 460);
+                }
                 state.activeImgBuf = state.activeImgBuf === 1 ? 2 : 1;
 
                 if (state.isPlaying) {
-                    state.slideTimer = setTimeout(() => playMedia(nextIndexFrom(state.currentIdx, 1)), state.speedMs);
+                    resetSlideProgressBar(state.speedMs);
+                    state.slideTimer = setTimeout(() => {
+                        if (myToken === state.playToken) playMedia(nextIndexFrom(state.currentIdx, 1));
+                    }, state.speedMs);
                 }
             }
         }
@@ -2520,11 +2905,16 @@
                 if (v) v.play().catch(() => {});
                 else {
                     clearTimeout(state.slideTimer);
-                    state.slideTimer = setTimeout(() => playMedia(nextIndexFrom(state.currentIdx, 1)), state.speedMs);
+                    resetSlideProgressBar(state.speedMs);
+                    const tok = state.playToken;
+                    state.slideTimer = setTimeout(() => {
+                        if (tok === state.playToken) playMedia(nextIndexFrom(state.currentIdx, 1));
+                    }, state.speedMs);
                 }
                 if (state.bgPlaylist.length > 0 && prefs.bgVol > 0) el.bgAudio.play().then(ensureVizLoop).catch(() => {});
             } else {
                 clearTimeout(state.slideTimer);
+                resetSlideProgressBar(0);
                 if (v) v.pause();
             }
         };
@@ -2575,19 +2965,54 @@
             prefs.loopVid = el.fxLoopVid.checked; savePrefs();
             el.vid1.loop = prefs.loopVid; el.vid2.loop = prefs.loopVid;
         };
+        el.fxWheelFlip.onchange = () => {
+            prefs.wheelFlip = el.fxWheelFlip.checked; savePrefs();
+            showToast(prefs.wheelFlip ? 'Колесо мыши листает слайды (зум — Ctrl+колесо)' : 'Колесо мыши меняет масштаб');
+        };
+
+        el.btnReshuffle.onclick = reshuffleMix;
+        el.btnPlayerReshuffle.onclick = (e) => { e.stopPropagation(); reshuffleMix(); };
+
+        el.activeGroupPill.onclick = () => {
+            state.activeGroupKey = '';
+            state.activeGroupLabel = '';
+            loadPlaylist();
+        };
+        el.nowSeries.onclick = (e) => {
+            e.stopPropagation();
+            const it = state.items[state.currentIdx];
+            if (!it || !it.gk) return;
+            if (state.activeGroupKey === it.gk) {
+                state.activeGroupKey = '';
+                state.activeGroupLabel = '';
+                showToast('Показаны все файлы');
+                loadPlaylist({ keepPath: it.rel });
+            } else {
+                state.activeGroupKey = it.gk;
+                state.activeGroupLabel = it.gl || it.gk;
+                showToast(`Фильтр серии: ${state.activeGroupLabel}`);
+                loadPlaylist({ keepPath: it.rel });
+            }
+        };
 
         // Фильтры, сортировка, поиск
-        el.folderSel.onchange = () => loadPlaylist();
+        el.folderSel.onchange = () => { state.activeGroupKey = ''; state.activeGroupLabel = ''; loadPlaylist(); };
         el.sortSel.onchange = () => {
             prefs.sort = el.sortSel.value; savePrefs();
             el.playerSortSel.value = prefs.sort;
+            if (MIX_MODES.has(prefs.sort)) state.mixSeed = Math.floor(Math.random() * 1_000_000_000);
             loadPlaylist();
         };
         el.playerSortSel.onchange = () => {
             prefs.sort = el.playerSortSel.value; savePrefs();
             el.sortSel.value = prefs.sort;
-            const cur = state.items[state.currentIdx];
-            loadPlaylist({ keepPath: cur ? cur.rel : null });
+            if (MIX_MODES.has(prefs.sort)) {
+                state.mixSeed = Math.floor(Math.random() * 1_000_000_000);
+                loadPlaylist({ startAtZero: true });
+            } else {
+                const cur = state.items[state.currentIdx];
+                loadPlaylist({ keepPath: cur ? cur.rel : null });
+            }
         };
         el.groupSel.onchange = async () => {
             prefs.group = el.groupSel.value; savePrefs();
@@ -2765,12 +3190,30 @@
             }
 
             if (isTyping) return;
+            const k = e.key.toLowerCase();
+
+            // Разрешаем плавную прокрутку удержанием стрелок / A / D (~10 слайдов/сек)
+            if (e.key === 'ArrowRight' || k === 'd' || e.key === 'ArrowLeft' || k === 'a') {
+                if (e.repeat) {
+                    const now = performance.now();
+                    if (now - state.lastKeyFlipAt < 95) return;
+                    state.lastKeyFlipAt = now;
+                }
+                resetImmersiveTimer();
+                if (e.shiftKey) {
+                    jumpGroup((e.key === 'ArrowRight' || k === 'd') ? 1 : -1);
+                } else {
+                    stepMedia((e.key === 'ArrowRight' || k === 'd') ? 1 : -1, { quiet: e.repeat });
+                }
+                return;
+            }
+
             if (e.repeat) return;
             resetImmersiveTimer();
 
-            const k = e.key.toLowerCase();
-            if (e.key === 'ArrowRight' || k === 'd') stepMedia(1);
-            else if (e.key === 'ArrowLeft' || k === 'a') stepMedia(-1);
+            if (e.key === ']') jumpGroup(1);
+            else if (e.key === '[') jumpGroup(-1);
+            else if (k === 's') reshuffleMix();
             else if (e.key === 'Escape' || k === 'b') closePlayer();
             else if (e.key === ' ') { e.preventDefault(); el.btnTogglePlay.click(); }
             else if (k === 'y' || k === 'f') toggleFavoriteItem(state.currentIdx);

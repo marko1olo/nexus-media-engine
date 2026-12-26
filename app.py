@@ -10,8 +10,9 @@ import stat as stat_mod
 import subprocess
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from io import BytesIO
 from typing import Any
 
@@ -120,6 +121,29 @@ VID_GEN_SEM = threading.Semaphore(2)
 # Стабильная таблица расширений для мгновенного compact-ответа без пересчёта словарей
 EXT_LIST: list[str] = sorted(ALLOWED_EXTENSIONS)
 EXT_ID_MAP: dict[str, int] = {e: i for i, e in enumerate(EXT_LIST)}
+
+MIX_MODES = {'random', 'series_mix', 'series_only', 'folder_mix', 'time_burst', 'smart_semi'}
+
+# Паттерны серий, настроенные по реальным именам коллекции
+_NAT_SPLIT_RE = re.compile(r'(\d+)')
+_COPY_SUFFIX_RE = re.compile(r'\s*-\s*Copy(?:\s*\(\d+\))?$', re.I)
+_PIXIV_PAGE_RE = re.compile(r'(?:^|[\s_\-/])(?:illust_)?(\d{5,12})(?:[-_][a-f0-9]{6,})?[_-]p(\d{1,4})(?:[_\-.\s]|$)', re.I)
+_PIXIV_ILLUST_RE = re.compile(r'^illust_(\d{5,12})_(\d{8})_(\d{6})', re.I)
+_YANDERE_RE = re.compile(r'^yande\.re\s+(\d+)\b', re.I)
+_TG_PHOTO_RE = re.compile(r'^photo_(\d+)_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})', re.I)
+_TG_VIDEO_RE = re.compile(r'^video_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})', re.I)
+_CHARA_RE = re.compile(r'^CharaStudio-(\d{4}-\d{2}-\d{2})-(\d{2})-(\d{2})-(\d{2})', re.I)
+_PAREN_NUM_RE = re.compile(r'^(.*?)\s*\((\d{1,4})\)$')
+_TRAIL_NUM_RE = re.compile(r'^(.*?)[ _\-]+(\d{1,4})$')
+_HEX_HASH_RE = re.compile(r'^[a-f0-9\-_]{10,}$', re.I)
+_GENERIC_SERIES_PREFIXES = {
+    'download', 'downloadedimage', 'url', 'image', 'img', 'photo', 'picture',
+    'file', 'untitled', 'sample', 'frame', 'video', 'pic', 'art', 'screenshot',
+    'preview', 'thumb', 'dsc', 'pxl', 'mvimg', 'i', 'oig', 'high', 'снимок',
+    'tumblr', 'gemini_generated_image', 'image-800', 'image_800', 'copy',
+}
+_TIME_BURST_GAP_SEC = 90
+_TIME_BURST_MAX = 16
 
 
 # === Быстрый JSON (orjson -> в 6–10x быстрее stdlib json) ===
@@ -324,10 +348,14 @@ FAILED_THUMBS: dict[str, float] = {}
 FAILED_THUMB_TTL = 600.0
 
 # LRU-кэш отсортированных списков и сжатых ответов (сбрасывается при росте index_version/fav_version)
-SORTED_LIST_CACHE: OrderedDict[tuple, tuple[list[dict[str, Any]], int]] = OrderedDict()
-SORTED_CACHE_MAX = 20
+SORTED_LIST_CACHE: OrderedDict[tuple, tuple[list[dict[str, Any]], int, dict[str, Any] | None]] = OrderedDict()
+SORTED_CACHE_MAX = 24
 WIRE_CACHE: OrderedDict[tuple, tuple[bytes, bytes | None]] = OrderedDict()
 WIRE_CACHE_MAX = 24
+
+# Кэш кластеризации серий / временных сессий (инвалидируется по (scope, version))
+CLUSTER_CACHE_LOCK = threading.Lock()
+CLUSTER_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
 
 # Кэш избранного в RAM (с проверкой mtime папки FAVORITES на случай ручных правок)
 FAV_LIST_CACHE: dict[str, Any] = {"version": -1, "dir_mtime_ns": -1, "items": [], "by_rel": {}}
@@ -472,6 +500,219 @@ def _invalidate_playlist_caches() -> None:
     with PLAYLIST_CACHE_LOCK:
         SORTED_LIST_CACHE.clear()
         WIRE_CACHE.clear()
+    with CLUSTER_CACHE_LOCK:
+        CLUSTER_CACHE.clear()
+
+
+def _natural_key(text: str) -> tuple:
+    parts = _NAT_SPLIT_RE.split(text.lower())
+    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in parts if p)
+
+
+def _detect_series_candidate(folder: str, name: str) -> tuple[str, str, int | None] | None:
+    """Определяет естественную серию/альбом (Pixiv, TG-сессии, CharaStudio, подпапки, нумерованные сеты)."""
+    # 1. Pixiv multi-page: 102213410-hash_p10_master1200.jpg (даже если внутри ' - Copy')
+    m = _PIXIV_PAGE_RE.search(name)
+    if m:
+        pid = m.group(1)
+        return f"pixiv:{pid}", f"Pixiv #{pid}", int(m.group(2))
+
+    # 2. Подпапка как готовая глава/сет (Black Mai Marriage, ARTIST LoonaNudes, krtnL/krtnL...)
+    if folder:
+        short_label = folder.rsplit('/', 1)[-1]
+        return f"dir:{folder}", short_label, None
+
+    stem = os.path.splitext(name)[0]
+    stem = _COPY_SUFFIX_RE.sub('', stem).strip()
+
+    # 3. Pixiv illust_ID_YYYYMMDD_HHMMSS
+    m = _PIXIV_ILLUST_RE.match(stem)
+    if m:
+        pid = m.group(1)
+        return f"illust:{pid}", f"Pixiv #{pid}", int(m.group(2) + m.group(3))
+
+    # 4. Yande.re ID
+    m = _YANDERE_RE.match(stem)
+    if m:
+        yid = m.group(1)
+        return f"yandere:{yid}", f"Yande.re #{yid}", None
+
+    # 5. Telegram photo_N_YYYY-MM-DD_HH-MM-SS -> окно по 5 минут (без гигантских 200-файловых простыней)
+    m = _TG_PHOTO_RE.match(stem)
+    if m:
+        idx_num, date_s, hh_s, mm_s, _ = m.groups()
+        slot_mm = (int(mm_s) // 5) * 5
+        slot_key = f"{date_s}_{hh_s}-{slot_mm:02d}"
+        return f"tg:{slot_key}", f"TG {date_s} {hh_s}:{slot_mm:02d}", int(idx_num)
+
+    # 6. CharaStudio рендеры одного дня
+    m = _CHARA_RE.match(stem)
+    if m:
+        date_s, hh_s, mm_s, ss_s = m.groups()
+        return f"chara:{date_s}", f"CharaStudio {date_s}", int(hh_s + mm_s + ss_s)
+
+    # 7. Нумерованные наборы: "hoshino+ (16)", "dog bride (2)"
+    m = _PAREN_NUM_RE.match(stem)
+    if m:
+        prefix_raw = m.group(1).strip(' _-+')
+        prefix_base = os.path.splitext(prefix_raw)[0].strip(' _-+')
+        prefix_l = prefix_base.lower()
+        if (
+            len(prefix_l) >= 3
+            and not prefix_l.isdigit()
+            and not _HEX_HASH_RE.fullmatch(prefix_l)
+            and prefix_l not in _GENERIC_SERIES_PREFIXES
+            and not prefix_l.startswith(('photo_', 'video_', 'gemini_generated_image'))
+            and not re.search(r'\d{4}-\d{2}-\d{2}$', prefix_l)
+        ):
+            return f"num:{prefix_l}", prefix_base, int(m.group(2))
+
+    # 8. Хвостовой номер: "krtn08 1", "title_02"
+    m = _TRAIL_NUM_RE.match(stem)
+    if m:
+        num = int(m.group(2))
+        prefix_raw = m.group(1).strip(' _-+')
+        prefix_l = prefix_raw.lower()
+        if (
+            num <= 500
+            and len(prefix_l) >= 3
+            and not prefix_l.isdigit()
+            and not _HEX_HASH_RE.fullmatch(prefix_l)
+            and prefix_l not in _GENERIC_SERIES_PREFIXES
+            and not prefix_l.startswith(('photo_', 'video_', 'gemini_generated_image', 'illust_'))
+            and not re.search(r'\d{4}-\d{2}-\d{2}', prefix_l)
+        ):
+            return f"num:{prefix_l}", prefix_raw, num
+
+    return None
+
+
+def _get_cluster_info(scope: str, ver: int, items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Строит и кэширует карту серий и временных сессий для всего индекса."""
+    ck = (scope, ver)
+    with CLUSTER_CACHE_LOCK:
+        cached = CLUSTER_CACHE.get(ck)
+        if cached is not None:
+            return cached
+
+    # 1. Группы по сериям / подпапкам / именам
+    raw_groups: dict[str, list[tuple[dict[str, Any], int | None]]] = defaultdict(list)
+    labels: dict[str, str] = {}
+    for it in items:
+        cand = _detect_series_candidate(it["folder"], it["name"])
+        if cand is None:
+            continue
+        gkey, glabel, gpage = cand
+        raw_groups[gkey].append((it, gpage))
+        labels.setdefault(gkey, glabel)
+
+    series_by_rel: dict[str, tuple[str, str, int, int]] = {}  # rel -> (gkey, label, pos1, total)
+    series_clusters: dict[str, list[dict[str, Any]]] = {}
+
+    for gkey, members in raw_groups.items():
+        if len(members) < 2:
+            continue
+        # Для эвристики num: режем гигантские случайные совпадения (> 80 файлов в корне)
+        if gkey.startswith("num:") and len(members) > 80:
+            continue
+        members.sort(key=lambda pair: (pair[1] if pair[1] is not None else 10**9, _natural_key(pair[0]["name"])))
+        ordered = [p[0] for p in members]
+        lbl = labels[gkey]
+        # Крупные TG / CharaStudio сессии режем на удобные главы по 24 кадра (и в series_mix, и в smart_semi!)
+        if gkey.startswith(("tg:", "chara:")) and len(ordered) > 24:
+            for ci in range(0, len(ordered), 24):
+                chunk = ordered[ci:ci + 24]
+                part_num = (ci // 24) + 1
+                sub_key = f"{gkey}#{part_num}"
+                sub_lbl = f"{lbl} · ч.{part_num}"
+                series_clusters[sub_key] = chunk
+                c_len = len(chunk)
+                for idx, it in enumerate(chunk, start=1):
+                    series_by_rel[it["rel"]] = (sub_key, sub_lbl, idx, c_len)
+        else:
+            total_m = len(ordered)
+            series_clusters[gkey] = ordered
+            for idx, it in enumerate(ordered, start=1):
+                series_by_rel[it["rel"]] = (gkey, lbl, idx, total_m)
+
+    # 2. Временные сессии (burst clusters) по mtime
+    by_time = sorted(items, key=lambda x: (x["time"], x["name_l"]))
+    burst_by_rel: dict[str, tuple[str, str, int, int]] = {}
+    burst_clusters: list[tuple[str, str, list[dict[str, Any]]]] = []
+    cur: list[dict[str, Any]] = []
+    prev_t = 0.0
+    burst_idx = 0
+
+    def _flush_burst():
+        nonlocal burst_idx, cur
+        if not cur:
+            return
+        burst_idx += 1
+        bkey = f"burst:{burst_idx}"
+        try:
+            dt = datetime.fromtimestamp(cur[0]["time"])
+            blabel = dt.strftime("%Y-%m-%d %H:%M")
+        except (OSError, ValueError, OverflowError):
+            blabel = f"Сессия #{burst_idx}"
+        b_len = len(cur)
+        burst_clusters.append((bkey, blabel, cur))
+        if b_len >= 2:
+            for pos, it in enumerate(cur, start=1):
+                burst_by_rel[it["rel"]] = (bkey, blabel, pos, b_len)
+        cur = []
+
+    for it in by_time:
+        t = it["time"]
+        if cur and ((t - prev_t) > _TIME_BURST_GAP_SEC or len(cur) >= _TIME_BURST_MAX):
+            _flush_burst()
+        cur.append(it)
+        prev_t = t
+    _flush_burst()
+
+    info = {
+        "series_by_rel": series_by_rel,
+        "series_clusters": series_clusters,
+        "series_count": len(series_clusters),
+        "series_files": len(series_by_rel),
+        "burst_by_rel": burst_by_rel,
+        "burst_clusters": burst_clusters,
+        "burst_count": sum(1 for _, _, c in burst_clusters if len(c) >= 2),
+    }
+    with CLUSTER_CACHE_LOCK:
+        # Храним только 2 последних среза (base + fav)
+        if len(CLUSTER_CACHE) >= 4:
+            CLUSTER_CACHE.clear()
+        CLUSTER_CACHE[ck] = info
+    return info
+
+
+def _build_group_wire_meta(
+    window: list[dict[str, Any]],
+    meta_map: dict[str, tuple[str, str, int, int]] | None,
+) -> tuple[list[list[Any]], list[Any]] | None:
+    """Компактная таблица групп только для элементов текущего окна."""
+    if not meta_map:
+        return None
+    groups_table: list[list[Any]] = []
+    group_id_to_idx: dict[str, int] = {}
+    g_refs: list[Any] = []
+    has_any = False
+    for it in window:
+        info = meta_map.get(it["rel"])
+        if not info:
+            g_refs.append(0)
+            continue
+        has_any = True
+        gkey, glabel, pos1, gtotal = info
+        gi = group_id_to_idx.get(gkey)
+        if gi is None:
+            gi = len(groups_table) + 1  # 1-based, 0 = без группы
+            group_id_to_idx[gkey] = gi
+            groups_table.append([gkey, glabel, gtotal])
+        g_refs.append([gi, pos1])
+    if not has_any:
+        return None
+    return groups_table, g_refs
 
 
 def _make_item_record(base_abs: str, cur_rel: str, name: str, ext: str, mtime: float, size: int) -> dict[str, Any]:
@@ -1410,8 +1651,127 @@ def _serve_stream(filepath: str, cache_header: str = "public, max-age=604800") -
         return Response(str(exc), status=500)
 
 
-# === Фильтрация / сортировка с LRU-кэшем ===
-def _get_filtered_sorted(folder: str, sort_mode: str, kind_filter: str, query: str, include_sub: bool) -> tuple[str, str, list[dict[str, Any]], int]:
+# === Фильтрация / сортировка / умные миксы с LRU-кэшем ===
+def _spread_smart_semi(items: list[dict[str, Any]], cinfo: dict[str, Any], rng: random.Random) -> list[dict[str, Any]]:
+    """Полурандом: анти-повтор соседних серий/папок/волн + равномерное вплетение видео/GIF."""
+    series_map = cinfo["series_by_rel"]
+    burst_map = cinfo["burst_by_rel"]
+
+    photos = [it for it in items if it["kc"] == 0]
+    motion = [it for it in items if it["kc"] != 0]
+
+    def _interleave_buckets(pool: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if len(pool) <= 2:
+            out = list(pool)
+            rng.shuffle(out)
+            return out
+        buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for it in pool:
+            s_info = series_map.get(it["rel"])
+            if s_info:
+                bk = s_info[0]
+            elif it["folder"]:
+                bk = "dir:" + it["folder"]
+            else:
+                b_info = burst_map.get(it["rel"])
+                bk = b_info[0] if b_info else "s:" + it["rel"]
+            buckets[bk].append(it)
+
+        b_lists: list[tuple[str, list[dict[str, Any]]]] = []
+        for bk, bl in buckets.items():
+            rng.shuffle(bl)
+            b_lists.append((bk, bl))
+        rng.shuffle(b_lists)
+
+        # Раунд-робин волнами с перемешиванием порядка бакетов на каждом витке (0 подряд одной серии!)
+        result: list[dict[str, Any]] = []
+        last_bk = ""
+        active = b_lists
+        while active:
+            rng.shuffle(active)
+            # Если 1-й бакет совпадает с последним выданным — меняем местами со 2-м
+            if len(active) > 1 and active[0][0] == last_bk:
+                active[0], active[1] = active[1], active[0]
+            next_active: list[tuple[str, list[dict[str, Any]]]] = []
+            for bk, bl in active:
+                if bk == last_bk and len(active) > 1:
+                    next_active.append((bk, bl))
+                    continue
+                result.append(bl.pop())
+                last_bk = bk
+                if bl:
+                    next_active.append((bk, bl))
+            active = next_active
+        return result
+
+    photo_seq = _interleave_buckets(photos)
+    motion_seq = _interleave_buckets(motion)
+    if not motion_seq:
+        return photo_seq
+    if not photo_seq:
+        return motion_seq
+
+    # Равномерно вплетаем видео и GIF в поток фото с небольшим джиттером
+    step = len(photo_seq) / float(len(motion_seq))
+    merged: list[dict[str, Any]] = []
+    mi = 0
+    next_at = max(2, int(step * rng.uniform(0.5, 1.1)))
+    for pi, pit in enumerate(photo_seq):
+        merged.append(pit)
+        if mi < len(motion_seq) and (pi + 1) >= next_at:
+            merged.append(motion_seq[mi])
+            mi += 1
+            next_at = pi + 1 + max(2, int(step * rng.uniform(0.75, 1.25)))
+    while mi < len(motion_seq):
+        merged.append(motion_seq[mi])
+        mi += 1
+    return merged
+
+
+def _build_local_bursts(items: list[dict[str, Any]], gap_sec: int = _TIME_BURST_GAP_SEC, max_chunk: int = _TIME_BURST_MAX) -> tuple[list[list[dict[str, Any]]], dict[str, tuple[str, str, int, int]]]:
+    ordered = sorted(items, key=lambda x: (x["time"], x["name_l"]))
+    clusters: list[list[dict[str, Any]]] = []
+    meta: dict[str, tuple[str, str, int, int]] = {}
+    cur: list[dict[str, Any]] = []
+    prev_t = 0.0
+    idx = 0
+
+    def _flush():
+        nonlocal cur, idx
+        if not cur:
+            return
+        idx += 1
+        clusters.append(cur)
+        if len(cur) >= 2:
+            try:
+                lbl = datetime.fromtimestamp(cur[0]["time"]).strftime("%Y-%m-%d %H:%M")
+            except (OSError, ValueError, OverflowError):
+                lbl = f"Сессия #{idx}"
+            bk = f"burst:{idx}"
+            total_c = len(cur)
+            for p, it in enumerate(cur, start=1):
+                meta[it["rel"]] = (bk, lbl, p, total_c)
+        cur = []
+
+    for it in ordered:
+        t = it["time"]
+        if cur and ((t - prev_t) > gap_sec or len(cur) >= max_chunk):
+            _flush()
+        cur.append(it)
+        prev_t = t
+    _flush()
+    return clusters, meta
+
+
+def _get_filtered_sorted(
+    folder: str,
+    sort_mode: str,
+    kind_filter: str,
+    query: str,
+    include_sub: bool,
+    group_key: str = "",
+    seed: int | None = None,
+) -> tuple[str, str, list[dict[str, Any]], int, dict[str, tuple[str, str, int, int]] | None]:
     is_fav = folder == FOLDER_FAV
     scope = "fav" if is_fav else "base"
 
@@ -1425,13 +1785,15 @@ def _get_filtered_sorted(folder: str, sort_mode: str, kind_filter: str, query: s
             base_dir = INDEX_STATE["base_dir"] or SETTINGS["base_dir"]
             ver = INDEX_STATE["version"]
 
-    cache_key = (scope, ver, folder, sort_mode, kind_filter, query, include_sub)
-    if sort_mode != 'random':
+    eff_seed = seed if (sort_mode in MIX_MODES) else None
+    can_cache = (sort_mode not in MIX_MODES) or (eff_seed is not None)
+    cache_key = (scope, ver, folder, sort_mode, kind_filter, query, include_sub, group_key, eff_seed)
+    if can_cache:
         with PLAYLIST_CACHE_LOCK:
             cached = SORTED_LIST_CACHE.get(cache_key)
             if cached is not None:
                 SORTED_LIST_CACHE.move_to_end(cache_key)
-                return scope, base_dir, cached[0], cached[1]
+                return scope, base_dir, cached[0], cached[1], cached[2]
 
     # Фильтр папки
     if is_fav or folder == FOLDER_ALL:
@@ -1454,7 +1816,7 @@ def _get_filtered_sorted(folder: str, sort_mode: str, kind_filter: str, query: s
     elif kind_filter == 'video':
         filtered = [it for it in filtered if it["kc"] == 2]
 
-    # Поиск по всем словам (предвычисленные name_l и folder_l!)
+    # Поиск по всем словам (предвычисленные name_l и folder_l)
     if query:
         terms = [t for t in query.split() if t]
         filtered = [
@@ -1462,8 +1824,26 @@ def _get_filtered_sorted(folder: str, sort_mode: str, kind_filter: str, query: s
             if all(t in it["name_l"] or t in it["folder_l"] for t in terms)
         ]
 
-    # Сортировка
-    if sort_mode == 'flow':
+    # Кластеризация (кэшируется на весь индекс)
+    cinfo = _get_cluster_info(scope, ver, raw_items)
+    meta_map: dict[str, tuple[str, str, int, int]] | None = cinfo["series_by_rel"]
+
+    # Опциональный фильтр конкретной серии / папки / сессии (клик по бейджу в плеере!)
+    if group_key:
+        if group_key.startswith("burst:"):
+            _, bmeta = _build_local_bursts(filtered)
+            filtered = [it for it in filtered if bmeta.get(it["rel"], ("",))[0] == group_key]
+            meta_map = bmeta
+        else:
+            filtered = [it for it in filtered if cinfo["series_by_rel"].get(it["rel"], ("",))[0] == group_key]
+            filtered.sort(key=lambda it: (cinfo["series_by_rel"][it["rel"]][2], _natural_key(it["name"])))
+
+    rng = random.Random(eff_seed) if eff_seed is not None else random.Random()
+
+    # Сортировка и миксы (внутри явно открытой серии сохраняем порядок страниц для newest/folder)
+    if group_key and sort_mode in ('newest', 'folder'):
+        pass
+    elif sort_mode == 'flow':
         missing_targets: list[tuple[str, str, str]] = []
         for it in filtered:
             if it["kc"] == 2:
@@ -1479,30 +1859,82 @@ def _get_filtered_sorted(folder: str, sort_mode: str, kind_filter: str, query: s
                     threading.Thread(target=_extract_colors_worker, args=(missing_targets,), daemon=True).start()
         filtered.sort(key=_flow_sort_key)
     elif sort_mode == 'random':
-        random.shuffle(filtered)
+        rng.shuffle(filtered)
+    elif sort_mode in ('series_mix', 'series_only'):
+        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        singles: list[list[dict[str, Any]]] = []
+        series_map = cinfo["series_by_rel"]
+        for it in filtered:
+            s_info = series_map.get(it["rel"])
+            if s_info:
+                grouped[s_info[0]].append(it)
+            else:
+                singles.append([it])
+        clusters: list[list[dict[str, Any]]] = []
+        for gk, items_g in grouped.items():
+            if sort_mode == 'series_only' and len(items_g) < 2:
+                continue
+            items_g.sort(key=lambda it: (series_map[it["rel"]][2], _natural_key(it["name"])))
+            clusters.append(items_g)
+        if sort_mode == 'series_mix':
+            clusters.extend(singles)
+        rng.shuffle(clusters)
+        filtered = [it for cl in clusters for it in cl]
+    elif sort_mode == 'folder_mix':
+        by_dir: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        root_items: list[dict[str, Any]] = []
+        for it in filtered:
+            if it["folder"]:
+                by_dir[it["folder"]].append(it)
+            else:
+                root_items.append(it)
+        chapters: list[list[dict[str, Any]]] = []
+        folder_meta: dict[str, tuple[str, str, int, int]] = {}
+        for fdir, flist in by_dir.items():
+            flist.sort(key=lambda x: _natural_key(x["name"]))
+            chapters.append(flist)
+            if len(flist) >= 2:
+                lbl = fdir.rsplit('/', 1)[-1]
+                tot = len(flist)
+                for p, it in enumerate(flist, start=1):
+                    folder_meta[it["rel"]] = (f"dir:{fdir}", lbl, p, tot)
+        if root_items:
+            r_bursts, r_meta = _build_local_bursts(root_items, gap_sec=90, max_chunk=12)
+            chapters.extend(r_bursts)
+            folder_meta.update(r_meta)
+        rng.shuffle(chapters)
+        filtered = [it for ch in chapters for it in ch]
+        meta_map = folder_meta
+    elif sort_mode == 'time_burst':
+        b_clusters, b_meta = _build_local_bursts(filtered)
+        rng.shuffle(b_clusters)
+        filtered = [it for ch in b_clusters for it in ch]
+        meta_map = b_meta
+    elif sort_mode == 'smart_semi':
+        filtered = _spread_smart_semi(filtered, cinfo, rng)
     elif sort_mode == 'oldest':
         filtered.sort(key=lambda x: x["time"])
     elif sort_mode == 'az':
-        filtered.sort(key=lambda x: x["name_l"])
+        filtered.sort(key=lambda x: _natural_key(x["name"]))
     elif sort_mode == 'za':
-        filtered.sort(key=lambda x: x["name_l"], reverse=True)
+        filtered.sort(key=lambda x: _natural_key(x["name"]), reverse=True)
     elif sort_mode == 'size_desc':
         filtered.sort(key=lambda x: x["size"], reverse=True)
     elif sort_mode == 'size_asc':
         filtered.sort(key=lambda x: x["size"])
     elif sort_mode == 'folder':
-        filtered.sort(key=lambda x: (x["folder_l"], x["name_l"]))
+        filtered.sort(key=lambda x: (x["folder_l"], _natural_key(x["name"])))
     else:
         filtered.sort(key=lambda x: x["time"], reverse=True)
 
     sub_cnt = sum(1 for it in filtered if it["folder"])
-    if sort_mode != 'random':
+    if can_cache:
         with PLAYLIST_CACHE_LOCK:
-            SORTED_LIST_CACHE[cache_key] = (filtered, sub_cnt)
+            SORTED_LIST_CACHE[cache_key] = (filtered, sub_cnt, meta_map)
             if len(SORTED_LIST_CACHE) > SORTED_CACHE_MAX:
                 SORTED_LIST_CACHE.popitem(last=False)
 
-    return scope, base_dir, filtered, sub_cnt
+    return scope, base_dir, filtered, sub_cnt, meta_map
 
 
 # === Маршруты ===
@@ -1520,6 +1952,11 @@ def api_config():
         stats = dict(INDEX_STATE["stats"])
         scanning = INDEX_STATE["scanning"]
         idx_ver = INDEX_STATE["version"]
+        idx_items = INDEX_STATE["items"]
+    cinfo = _get_cluster_info("base", idx_ver, idx_items)
+    stats["series_count"] = cinfo["series_count"]
+    stats["series_files"] = cinfo["series_files"]
+    stats["burst_count"] = cinfo["burst_count"]
     with THUMBS_LOCK:
         thumbs_cached = len(KNOWN_THUMBS)
     with PREWARM_LOCK:
@@ -1732,11 +2169,19 @@ def api_playlist():
     sort_mode = request.args.get('sort', 'newest')
     kind_filter = request.args.get('kind', 'all')
     query = request.args.get('q', '').strip().lower()
-    fmt = request.args.get('fmt', 'full')  # 'compact' -> [rel, ext_id, kind_code, time_int, size, fav_int]
+    group_key = request.args.get('group_key', '').strip()
+    fmt = request.args.get('fmt', 'full')
     include_sub_param = request.args.get('subfolders')
     include_sub = SETTINGS["include_subfolders"] if include_sub_param is None else include_sub_param not in ('0', 'false', 'no')
     offset = max(0, request.args.get('offset', 0, type=int))
-    limit = request.args.get('limit', 0, type=int)  # 0 = все записи
+    limit = request.args.get('limit', 0, type=int)
+    seed_param = request.args.get('seed')
+    seed: int | None = None
+    if seed_param is not None and seed_param != '':
+        try:
+            seed = int(seed_param)
+        except ValueError:
+            seed = None
 
     if folder == "Все медиа":
         folder = FOLDER_ALL
@@ -1746,13 +2191,16 @@ def api_playlist():
     if request.args.get('refresh') in ('1', 'true') and folder != FOLDER_FAV:
         refresh_index(SETTINGS["base_dir"], async_persist=True)
 
-    scope, base_dir, items_all, sub_cnt = _get_filtered_sorted(folder, sort_mode, kind_filter, query, include_sub)
+    scope, base_dir, items_all, sub_cnt, meta_map = _get_filtered_sorted(
+        folder, sort_mode, kind_filter, query, include_sub, group_key=group_key, seed=seed
+    )
     total = len(items_all)
 
-    # Проверяем готовый сжатый wire-кэш (для не-случайных запросов = 0.2 мс!)
+    # Проверяем готовый сжатый wire-кэш (для не-случайных и сидированных миксов = ~1 мс!)
     idx_ver = INDEX_STATE["version"] if scope == "base" else FAV_VERSION
-    wire_key = (scope, idx_ver, FAV_VERSION, folder, sort_mode, kind_filter, query, include_sub, fmt, offset, limit)
-    if sort_mode != 'random':
+    can_wire_cache = (sort_mode not in MIX_MODES) or (seed is not None)
+    wire_key = (scope, idx_ver, FAV_VERSION, folder, sort_mode, kind_filter, query, include_sub, group_key, seed if sort_mode in MIX_MODES else None, fmt, offset, limit)
+    if can_wire_cache:
         with PLAYLIST_CACHE_LOCK:
             cached_wire = WIRE_CACHE.get(wire_key)
             if cached_wire is not None:
@@ -1784,14 +2232,21 @@ def api_playlist():
             "total": total,
             "offset": offset,
             "subfolder_count": sub_cnt,
+            "group_key": group_key,
             "exts": EXT_LIST,
             "rows": rows,
             "color_job": dict(COLOR_JOB),
         }
+        g_wire = _build_group_wire_meta(window, meta_map)
+        if g_wire is not None:
+            payload["groups"] = g_wire[0]
+            payload["g"] = g_wire[1]
     else:
         is_fav_scope = scope == "fav"
-        out_items = [
-            {
+        out_items = []
+        for it in window:
+            gi = meta_map.get(it["rel"]) if meta_map else None
+            entry = {
                 "rel": it["rel"],
                 "name": it["name"],
                 "folder": it["folder"],
@@ -1801,8 +2256,12 @@ def api_playlist():
                 "size": it["size"],
                 "fav": True if is_fav_scope else (it["norm_key"] in fav_keys),
             }
-            for it in window
-        ]
+            if gi:
+                entry["gk"] = gi[0]
+                entry["gl"] = gi[1]
+                entry["gp"] = gi[2]
+                entry["gt"] = gi[3]
+            out_items.append(entry)
         payload = {
             "scope": scope,
             "base_dir": base_dir,
@@ -1810,6 +2269,7 @@ def api_playlist():
             "total": total,
             "offset": offset,
             "subfolder_count": sub_cnt,
+            "group_key": group_key,
             "items": out_items,
             "color_job": dict(COLOR_JOB),
         }
@@ -1817,7 +2277,7 @@ def api_playlist():
     raw_bytes = _json_dumps_bytes(payload)
     gz_bytes = gzip.compress(raw_bytes, compresslevel=1) if len(raw_bytes) > 24576 else None
 
-    if sort_mode != 'random':
+    if can_wire_cache:
         with PLAYLIST_CACHE_LOCK:
             WIRE_CACHE[wire_key] = (raw_bytes, gz_bytes)
             if len(WIRE_CACHE) > WIRE_CACHE_MAX:
@@ -1975,6 +2435,10 @@ if __name__ == '__main__':
     if _load_index_from_disk(SETTINGS['base_dir']):
         st = INDEX_STATE['stats']
         print(f"  Index Cache: {st['total']} files in {st['folders_count']} folders ({st['scan_ms']} ms)")
+        threading.Thread(
+            target=lambda: _get_cluster_info("base", INDEX_STATE["version"], INDEX_STATE["items"]),
+            daemon=True,
+        ).start()
         threading.Thread(target=refresh_index, args=(SETTINGS['base_dir'], True), daemon=True).start()
     else:
         st = refresh_index(SETTINGS['base_dir'], async_persist=True)
