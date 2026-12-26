@@ -227,7 +227,7 @@ class MixEngine:
 
         fav_ver = self._favorites.version
         extra_dups = self._dups.extra_rels(dup_content_sig) if (hide_dups and not is_fav) else set()
-        dup_sig = len(extra_dups)
+        dup_sig = self._dups.cache_token(dup_content_sig) if (hide_dups and not is_fav) else (0.0, 0)
 
         eff_seed = seed if sort_mode in MIX_MODES else None
         can_cache = (sort_mode not in MIX_MODES) or (eff_seed is not None)

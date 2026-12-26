@@ -22,7 +22,7 @@ from .config import (
     guess_mime,
 )
 from .io_utils import fast_key, is_local_request, json_bytes_response, json_response, make_thumb_key, resolve_safe_rel, win_io_path
-from .streaming import serve_fast_file, serve_stream
+from .streaming import _etag_matches, serve_fast_file, serve_stream
 
 if TYPE_CHECKING:
     from . import NexusContext
@@ -279,6 +279,8 @@ def build_blueprint(ctx: NexusContext) -> Blueprint:
         if not abs_path:
             return json_response({"success": False, "msg": "Файл не найден"}, 404)
         info = ctx.media_cache.inspect_item(abs_path, rec)
+        if info is None:
+            return json_response({"success": False, "msg": "Файл недоступен или удалён"}, 404)
         info["scope"] = scope
         if rec is not None:
             idx_ver, _, raw_items, _, _, _, _ = ctx.index.snapshot()
@@ -402,7 +404,7 @@ def build_blueprint(ctx: NexusContext) -> Blueprint:
             return serve_fast_file(abs_path, guess_mime(abs_path), f'"{tkey}"', "public, max-age=604800")
 
         etag = f'"{tkey}"'
-        if request.headers.get("If-None-Match") == etag and ctx.media_cache.has_thumb(tkey):
+        if _etag_matches(request.headers.get("If-None-Match"), etag) and ctx.media_cache.has_thumb(tkey):
             resp = Response(status=304)
             resp.headers["ETag"] = etag
             resp.headers["Cache-Control"] = "public, max-age=2592000, immutable"

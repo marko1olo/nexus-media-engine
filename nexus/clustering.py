@@ -156,11 +156,12 @@ def build_local_bursts(
 
 
 class ClusterCache:
-    """Caches series & burst clustering keyed by (scope, version)."""
+    """Caches series & burst clustering keyed by (scope, version) with singleflight deduplication."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._data: dict[tuple[str, int], dict[str, Any]] = {}
+        self._inflight: dict[tuple[str, int], threading.Event] = {}
 
     def clear(self) -> None:
         with self._lock:
@@ -168,10 +169,30 @@ class ClusterCache:
 
     def get(self, scope: str, ver: int, items: list[MediaItem]) -> dict[str, Any]:
         ck = (scope, ver)
-        with self._lock:
-            cached = self._data.get(ck)
-            if cached is not None:
-                return cached
+        while True:
+            with self._lock:
+                cached = self._data.get(ck)
+                if cached is not None:
+                    return cached
+                ev = self._inflight.get(ck)
+                if ev is None:
+                    ev = threading.Event()
+                    self._inflight[ck] = ev
+                    break
+            ev.wait(timeout=15.0)
+            with self._lock:
+                cached = self._data.get(ck)
+                if cached is not None:
+                    return cached
+
+        try:
+            return self._compute_and_store(ck, items)
+        finally:
+            with self._lock:
+                self._inflight.pop(ck, None)
+                ev.set()
+
+    def _compute_and_store(self, ck: tuple[str, int], items: list[MediaItem]) -> dict[str, Any]:
 
         raw_groups: dict[str, list[tuple[MediaItem, int | None]]] = defaultdict(list)
         labels: dict[str, str] = {}
@@ -386,6 +407,12 @@ class DuplicateScanner:
             if not current_sig or self._state["sig"] != current_sig:
                 return set()
             return set(self._state["extra_rels"])
+
+    def cache_token(self, current_sig: str) -> tuple[float, int]:
+        with self._lock:
+            if not current_sig or self._state["sig"] != current_sig:
+                return (0.0, 0)
+            return (self._state["scanned_at"], len(self._state["extra_rels"]))
 
     def groups(self, current_sig: str, limit: int = 120, offset: int = 0, filter_mode: str = "all") -> dict[str, Any]:
         with self._lock:

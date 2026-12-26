@@ -604,6 +604,18 @@
         playMedia(nextIndexFrom(state.currentIdx, delta));
     }
 
+    function applyJumpTarget(ni, label, total) {
+        if (state.readerMode) {
+            state.currentIdx = ni;
+            updateNowPlaying();
+            saveResume(state.items[ni], el.sortSel.value, state.activeGroupKey);
+            buildReaderPages();
+        } else {
+            playMedia(ni);
+        }
+        if (label) showToast(`Серия: ${label} (${total} шт.)`);
+    }
+
     function jumpGroup(delta) {
         const len = state.items.length;
         if (len < 2) return;
@@ -614,23 +626,24 @@
                 const ni = (idx + step) % len;
                 const it = state.items[ni];
                 if (it && it.gk && it.gk !== curKey) {
-                    playMedia(ni);
-                    showToast(`Серия: ${it.gl} (${it.gt} шт.)`);
+                    applyJumpTarget(ni, it.gl, it.gt);
                     return;
                 }
             }
         } else {
             let i = idx;
             while (i > 0 && state.items[i - 1] && state.items[i - 1].gk === curKey) i--;
-            if (i !== idx) { playMedia(i); return; }
+            if (i !== idx) {
+                applyJumpTarget(i, '', 0);
+                return;
+            }
             for (let step = 1; step < len; step++) {
                 const ni = (i - step + len) % len;
                 const it = state.items[ni];
                 if (it && it.gk && it.gk !== curKey) {
                     let start = ni;
                     while (start > 0 && state.items[start - 1] && state.items[start - 1].gk === it.gk) start--;
-                    playMedia(start);
-                    showToast(`Серия: ${it.gl} (${it.gt} шт.)`);
+                    applyJumpTarget(start, it.gl, it.gt);
                     return;
                 }
             }
@@ -760,6 +773,9 @@
                 v.classList.remove('active');
                 v.pause();
                 if (v.getAttribute('data-rel') && v.getAttribute('data-rel') !== keepRel) {
+                    v.onerror = null;
+                    v.onended = null;
+                    v.onloadeddata = null;
                     v.removeAttribute('src');
                     v.removeAttribute('data-rel');
                     v.load();
@@ -941,7 +957,9 @@
         }
     }
 
+    let readerEnteredIdx = -1;
     function enterReaderMode() {
+        readerEnteredIdx = state.currentIdx;
         state.readerMode = true;
         state.isPlaying = false;
         clearTimeout(state.slideTimer);
@@ -959,6 +977,7 @@
 
     function exitReaderMode(silent = false) {
         if (!state.readerMode && el.readerLayer.style.display === 'none') return;
+        const idxChanged = state.currentIdx !== readerEnteredIdx;
         if (readerObs) { readerObs.disconnect(); readerObs = null; }
         state.readerMode = false;
         el.playerScreen.classList.remove('reader-mode');
@@ -968,7 +987,8 @@
         el.btnReaderToggle.style.borderColor = '';
         if (!silent && inPlayer()) {
             ensureParticles();
-            renderFilmstrip();
+            if (idxChanged) playMedia(state.currentIdx, { skipHistory: true });
+            else renderFilmstrip();
         }
     }
 

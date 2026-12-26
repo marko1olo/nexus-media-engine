@@ -225,7 +225,9 @@ class MediaCache:
                                 img = ImageOps.exif_transpose(img)
                         except Exception:
                             pass
-                    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                    if img.mode.startswith("I;16"):
+                        img = img.point(lambda x: x * (1.0 / 256.0)).convert("L").convert("RGB")
+                    elif img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
                         img = img.convert("RGBA")
                     elif img.mode != "RGB":
                         img = img.convert("RGB")
@@ -298,7 +300,7 @@ class MediaCache:
                 continue
             tkey = rec.tkey
             with self._prefetch_lock:
-                if tkey in self._prefetch_queued:
+                if tkey in self._prefetch_queued or len(self._prefetch_queued) >= 360:
                     continue
                 self._prefetch_queued.add(tkey)
             abs_p = os.path.join(base_dir, rec.rel.replace("/", os.sep))
@@ -477,14 +479,18 @@ class MediaCache:
                 self._color_job["done"] = processed
 
     # === On-demand metadata inspector (HUD 'I') ===
-    def inspect_item(self, abs_path: str, rec: MediaItem | None) -> dict[str, Any]:
+    def inspect_item(self, abs_path: str, rec: MediaItem | None) -> dict[str, Any] | None:
         io_path = win_io_path(abs_path)
+        try:
+            st = os.stat(io_path)
+        except OSError:
+            return None
         info: dict[str, Any] = {
             "path": abs_path,
             "name": os.path.basename(abs_path),
             "ext": os.path.splitext(abs_path)[1].lower(),
-            "size": rec.size if rec else os.path.getsize(io_path),
-            "mtime": rec.time if rec else os.path.getmtime(io_path),
+            "size": st.st_size,
+            "mtime": st.st_mtime,
             "folder": rec.folder if rec else "",
             "kind": rec.kind if rec else ("video" if os.path.splitext(abs_path)[1].lower() in VIDEO_EXTENSIONS else "image"),
         }

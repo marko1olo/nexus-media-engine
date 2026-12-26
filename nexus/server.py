@@ -6,10 +6,11 @@ from werkzeug.serving import ThreadedWSGIServer, WSGIRequestHandler
 
 
 class KeepAliveRequestHandler(WSGIRequestHandler):
-    """HTTP/1.1 Keep-Alive handler with TCP_NODELAY — reuses sockets without Nagle stalls."""
+    """HTTP/1.1 Keep-Alive handler with TCP_NODELAY and idle timeout to prevent leaked LAN sockets."""
 
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
+    timeout = 30
 
     def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
         try:
@@ -22,9 +23,11 @@ class KeepAliveRequestHandler(WSGIRequestHandler):
     def handle(self) -> None:
         try:
             super().handle()
+        except TimeoutError:
+            return
         except OSError as exc:
-            # Fast flipping / aborts close sockets cleanly on Windows (10053/10054)
-            if getattr(exc, "winerror", None) in (10053, 10054) or exc.errno in (errno.EPIPE, errno.ECONNRESET):
+            # Fast flipping / aborts / idle timeouts close sockets cleanly on Windows (10053/10054)
+            if getattr(exc, "winerror", None) in (10053, 10054, 10060) or exc.errno in (errno.EPIPE, errno.ECONNRESET, errno.ETIMEDOUT):
                 return
             raise
 

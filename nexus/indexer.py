@@ -208,6 +208,9 @@ class FavoritesStore:
         self.fav_dir = fav_dir
         self._map_file = map_file
         self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._inflight_keys: set[str] = set()
+        self._pending_dests: set[str] = set()
         self._map: dict[str, str] = {}
         self.version = 1
         self._cache: dict[str, Any] = {"version": -1, "dir_mtime_ns": -1, "items": [], "by_rel": {}}
@@ -261,7 +264,11 @@ class FavoritesStore:
         norm_src = fast_key(src_path)
         short_hash = hashlib.blake2b(norm_src.encode("utf-8"), digest_size=4).hexdigest()
         dest = os.path.join(self.fav_dir, base_name)
-        if os.path.exists(dest) and self._map.get(norm_src) != base_name:
+        taken_by_other = (
+            (os.path.exists(dest) and self._map.get(norm_src) != base_name)
+            or (base_name.lower() in self._pending_dests)
+        )
+        if taken_by_other:
             return f"{stem}__{short_hash}{ext}"
         return base_name
 
@@ -275,62 +282,94 @@ class FavoritesStore:
         if actual_scope == "fav":
             if mode == "add":
                 return {"success": True, "fav": True, "fav_count": self.count(), "msg": "Уже в Избранном"}, 200
+            fav_key = fast_key(abs_path)
+            with self._cond:
+                while fav_key in self._inflight_keys:
+                    self._cond.wait()
+                self._inflight_keys.add(fav_key)
             try:
-                os.remove(win_io_path(abs_path))
-            except OSError as exc:
-                return {"success": False, "msg": str(exc)}, 500
-            fav_basename = os.path.basename(abs_path)
-            with self._lock:
-                for k in [k for k, v in self._map.items() if v == fav_basename]:
-                    self._map.pop(k, None)
-                self._save_locked(on_change)
-            return {"success": True, "fav": False, "removed": True, "fav_count": self.count(), "msg": "Убрано из Избранного"}, 200
+                try:
+                    os.remove(win_io_path(abs_path))
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    return {"success": False, "msg": str(exc)}, 500
+                fav_basename = os.path.basename(abs_path)
+                with self._cond:
+                    for k in [k for k, v in self._map.items() if v == fav_basename]:
+                        self._map.pop(k, None)
+                    self._save_locked(on_change)
+                return {"success": True, "fav": False, "removed": True, "fav_count": self.count(), "msg": "Убрано из Избранного"}, 200
+            finally:
+                with self._cond:
+                    self._inflight_keys.discard(fav_key)
+                    self._cond.notify_all()
 
         norm_src = fast_key(abs_path)
-        # Check & reserve destination filename under lock, perform disk I/O OUTSIDE lock so 200MB video copies never stall the server.
-        with self._lock:
+        reserved_dest_l = ""
+        # Serialize concurrent ops on the same source key and reserve dest names under Condition,
+        # while performing actual file copy/remove OUTSIDE the lock so 200MB videos never block the server.
+        with self._cond:
+            while norm_src in self._inflight_keys:
+                self._cond.wait()
+            self._inflight_keys.add(norm_src)
             existing_fname = self._map.get(norm_src)
             already = bool(existing_fname and os.path.isfile(os.path.join(self.fav_dir, existing_fname)))
             if already and mode in ("toggle", "remove"):
-                rm_target = os.path.join(self.fav_dir, existing_fname)
-                self._map.pop(norm_src, None)
-                self._save_locked(on_change)
                 action = "remove"
-                dest = rm_target
                 fname = existing_fname
+                dest = os.path.join(self.fav_dir, fname)
+                reserved_dest_l = fname.lower()
+                self._pending_dests.add(reserved_dest_l)
             elif already and mode == "add":
+                self._inflight_keys.discard(norm_src)
+                self._cond.notify_all()
                 return {"success": True, "fav": True, "fav_count": self.count(), "msg": "Уже в Избранном"}, 200
             elif not already and mode == "remove":
+                self._inflight_keys.discard(norm_src)
+                self._cond.notify_all()
                 return {"success": True, "fav": False, "fav_count": self.count(), "msg": "Файла нет в Избранном"}, 200
             else:
                 fname = self._make_filename_locked(abs_path)
                 dest = os.path.join(self.fav_dir, fname)
+                reserved_dest_l = fname.lower()
+                self._pending_dests.add(reserved_dest_l)
                 action = "add"
 
-        if action == "remove":
-            try:
-                os.remove(dest)
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                return {"success": False, "msg": str(exc)}, 500
-            return {"success": True, "fav": False, "fav_count": self.count(), "msg": "Убрано из Избранного"}, 200
-
-        tmp_dest = f"{dest}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
-            shutil.copy2(win_io_path(abs_path), tmp_dest)
-            os.replace(tmp_dest, dest)
-        except OSError as exc:
+            if action == "remove":
+                try:
+                    os.remove(dest)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    return {"success": False, "msg": str(exc)}, 500
+                with self._cond:
+                    self._map.pop(norm_src, None)
+                    self._save_locked(on_change)
+                return {"success": True, "fav": False, "fav_count": self.count(), "msg": "Убрано из Избранного"}, 200
+
+            tmp_dest = f"{dest}.{os.getpid()}.{threading.get_ident()}.tmp"
             try:
-                if os.path.exists(tmp_dest):
-                    os.remove(tmp_dest)
-            except OSError:
-                pass
-            return {"success": False, "msg": str(exc)}, 500
-        with self._lock:
-            self._map[norm_src] = fname
-            self._save_locked(on_change)
-        return {"success": True, "fav": True, "fav_count": self.count(), "msg": "Добавлено в Избранное"}, 200
+                shutil.copy2(win_io_path(abs_path), tmp_dest)
+                os.replace(tmp_dest, dest)
+            except OSError as exc:
+                try:
+                    if os.path.exists(tmp_dest):
+                        os.remove(tmp_dest)
+                except OSError:
+                    pass
+                return {"success": False, "msg": str(exc)}, 500
+            with self._cond:
+                self._map[norm_src] = fname
+                self._save_locked(on_change)
+            return {"success": True, "fav": True, "fav_count": self.count(), "msg": "Добавлено в Избранное"}, 200
+        finally:
+            with self._cond:
+                self._inflight_keys.discard(norm_src)
+                if reserved_dest_l:
+                    self._pending_dests.discard(reserved_dest_l)
+                self._cond.notify_all()
 
 
 class IndexStore:

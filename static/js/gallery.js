@@ -607,9 +607,13 @@
         return tile;
     }
 
+    const favInflight = new Set();
     async function toggleFavoriteItem(index, btnEl = null) {
         const item = state.items[index];
         if (!item) return;
+        const flightKey = `${state.scope}:${item.rel}`;
+        if (favInflight.has(flightKey)) return;
+        favInflight.add(flightKey);
         try {
             const d = await fetchJson('/api/favorite', {
                 method: 'POST',
@@ -641,6 +645,8 @@
             }
         } catch (err) {
             showToast('Ошибка избранного: ' + (err.message || err), true);
+        } finally {
+            favInflight.delete(flightKey);
         }
     }
 
@@ -704,6 +710,16 @@
                 img.decoding = 'async';
                 img.src = relUrl(s.cover_rel, '/media/thumbnail', 'base');
                 img.alt = s.label;
+                img.onerror = () => {
+                    img.remove();
+                    const fb = document.createElement('div');
+                    fb.className = 'tile-fallback compact';
+                    const ic = document.createElement('div');
+                    ic.className = 'ext-icon';
+                    ic.textContent = (s.cover_ext || 'FILE').replace('.', '').toUpperCase();
+                    fb.appendChild(ic);
+                    cover.prepend(fb);
+                };
                 const pill = document.createElement('span');
                 pill.className = 'series-count-pill';
                 pill.textContent = `${fmtNum(s.count)} стр.`;
@@ -848,6 +864,16 @@
                     img.decoding = 'async';
                     img.title = 'Открыть в плеере для сравнения';
                     img.src = relUrl(it.rel, '/media/thumbnail', 'base');
+                    img.onerror = () => {
+                        img.remove();
+                        const fb = document.createElement('div');
+                        fb.className = 'tile-fallback compact';
+                        const ic = document.createElement('div');
+                        ic.className = 'ext-icon';
+                        ic.textContent = (it.ext || 'FILE').replace('.', '').toUpperCase();
+                        fb.appendChild(ic);
+                        card.prepend(fb);
+                    };
                     img.onclick = async () => {
                         el.dupsModal.classList.remove('open');
                         el.folderModal.classList.remove('open');

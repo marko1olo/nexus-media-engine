@@ -268,8 +268,8 @@
             el.btnScrollTop.classList.toggle('show', el.galleryScreen.scrollTop > 480);
         }, { passive: true });
         if (el.btnReaderWidth) el.btnReaderWidth.onclick = (e) => { e.stopPropagation(); P.cycleReaderWidth(); };
-        if (el.btnReaderPrev) el.btnReaderPrev.onclick = (e) => { e.stopPropagation(); P.jumpGroup(-1); if (state.readerMode) P.buildReaderPages(); };
-        if (el.btnReaderNext) el.btnReaderNext.onclick = (e) => { e.stopPropagation(); P.jumpGroup(1); if (state.readerMode) P.buildReaderPages(); };
+        if (el.btnReaderPrev) el.btnReaderPrev.onclick = (e) => { e.stopPropagation(); P.jumpGroup(-1); };
+        if (el.btnReaderNext) el.btnReaderNext.onclick = (e) => { e.stopPropagation(); P.jumpGroup(1); };
         el.btnFav.onclick = (e) => { e.stopPropagation(); G.toggleFavoriteItem(state.currentIdx); };
         el.dirLabel.onclick = () => G.openDirInExplorer('');
         el.btnReshuffle.onclick = () => P.reshuffleMix();
@@ -688,8 +688,8 @@
                 else P.closePlayer();
             } else if (k === 'v') P.toggleReaderMode();
             else if (k === 'i') P.toggleInfoHud();
-            else if (e.key === ']') { P.jumpGroup(1); if (state.readerMode) P.buildReaderPages(); }
-            else if (e.key === '[') { P.jumpGroup(-1); if (state.readerMode) P.buildReaderPages(); }
+            else if (e.key === ']') P.jumpGroup(1);
+            else if (e.key === '[') P.jumpGroup(-1);
             else if (k === 's') P.reshuffleMix();
             else if (e.key === ' ' && !state.readerMode) { e.preventDefault(); el.btnTogglePlay.click(); }
             else if (k === 'y' || k === 'f') G.toggleFavoriteItem(state.currentIdx);
@@ -739,10 +739,20 @@
     }
 
     const gpLast = {};
-    function pollGamepads() {
+    let gpRaf = null;
+    function hasConnectedGamepad() {
         const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        for (const gp of pads) if (gp) return true;
+        return false;
+    }
+    function pollGamepads() {
+        gpRaf = null;
+        const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        let anyConnected = false;
         for (const gp of pads) {
-            if (!gp || !inPlayer() || state.readerMode) continue;
+            if (!gp) continue;
+            anyConnected = true;
+            if (!inPlayer() || state.readerMode) continue;
             const tap = (idx, fn) => {
                 const p = !!(gp.buttons[idx] && gp.buttons[idx].pressed);
                 if (p && !gpLast[idx]) { P.resetImmersiveTimer(); fn(); }
@@ -755,13 +765,20 @@
             tap(4, () => P.stepMedia(-1));
             tap(5, () => P.stepMedia(1));
         }
-        requestAnimationFrame(pollGamepads);
+        if (anyConnected) gpRaf = requestAnimationFrame(pollGamepads);
     }
+    function startGamepadPolling() {
+        if (!gpRaf && hasConnectedGamepad()) gpRaf = requestAnimationFrame(pollGamepads);
+    }
+    window.addEventListener('gamepadconnected', startGamepadPolling);
+    window.addEventListener('gamepaddisconnected', () => {
+        if (!hasConnectedGamepad() && gpRaf) { cancelAnimationFrame(gpRaf); gpRaf = null; }
+    });
 
     async function boot() {
         applyPrefsToUI();
         bindAllEvents();
-        pollGamepads();
+        startGamepadPolling();
         try {
             await Promise.all([G.loadConfig(), G.loadPlaylist()]);
             loadAudioPlaylist();

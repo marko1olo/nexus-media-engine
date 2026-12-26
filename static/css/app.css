@@ -209,6 +209,8 @@ input[type="range"] { accent-color: var(--accent); cursor: pointer; height: 4px;
     font-size: 12px; word-break: break-word;
 }
 .tile-fallback .ext-icon { font-size: 26px; font-weight: 800; color: var(--accent); letter-spacing: 1px; }
+.tile-fallback.compact { aspect-ratio: 4 / 3; gap: 4px; padding: 8px; }
+.tile-fallback.compact .ext-icon { font-size: 16px; }
 
 .tile-top-left { position: absolute; top: 8px; left: 8px; display: flex; gap: 5px; z-index: 2; }
 .tile-action {

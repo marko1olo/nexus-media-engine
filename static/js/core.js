@@ -3,7 +3,9 @@
 
     const PAGE_SIZE = 120;
     const FILMSTRIP_RADIUS = 38;
-    const DECODED_POOL_MAX = 14;
+    const isLowMemDevice = (typeof navigator !== 'undefined' && navigator.deviceMemory && navigator.deviceMemory <= 4)
+        || (typeof window !== 'undefined' && window.innerWidth <= 768);
+    const DECODED_POOL_MAX = isLowMemDevice ? 6 : 14;
     const PREF_KEY = 'nexus_classic_prefs_v1';
     const RESUME_KEY = 'nexus_last_pos_v1';
     const MIX_MODES = new Set(['random', 'series_mix', 'series_only', 'folder_mix', 'time_burst', 'smart_semi']);
