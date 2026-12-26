@@ -3,7 +3,7 @@
 
     const PAGE_SIZE = 120;
     const FILMSTRIP_RADIUS = 38;
-    const DECODED_POOL_MAX = 10;
+    const DECODED_POOL_MAX = 14;
     const PREF_KEY = 'nexus_classic_prefs_v1';
     const RESUME_KEY = 'nexus_last_pos_v1';
     const MIX_MODES = new Set(['random', 'series_mix', 'series_only', 'folder_mix', 'time_burst', 'smart_semi']);
@@ -109,6 +109,8 @@
         playToken: 0,
         lastFlipAt: 0,
         lastKeyFlipAt: 0,
+        lastDir: 1,
+        shuffleQueue: [],
         fastFlipTimer: null,
         settleTimer: null,
         visitHistory: [],

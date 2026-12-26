@@ -304,7 +304,11 @@
             el.vizCanvas.classList.toggle('off', !prefs.viz);
             P.ensureVizLoop();
         };
-        el.fxShuffleNext.onchange = () => { prefs.shuffleNext = el.fxShuffleNext.checked; savePrefs(); };
+        el.fxShuffleNext.onchange = () => {
+            prefs.shuffleNext = el.fxShuffleNext.checked; savePrefs();
+            state.shuffleQueue = [];
+            if (inPlayer()) P.preloadAround(state.currentIdx);
+        };
         el.fxLoopVid.onchange = () => {
             prefs.loopVid = el.fxLoopVid.checked; savePrefs();
             el.vid1.loop = prefs.loopVid; el.vid2.loop = prefs.loopVid;
@@ -668,13 +672,12 @@
                     if (now - state.lastKeyFlipAt < 95) return;
                     state.lastKeyFlipAt = now;
                 }
-                P.resetImmersiveTimer();
                 if (e.shiftKey) P.jumpGroup((e.key === 'ArrowRight' || k === 'd') ? 1 : -1);
                 else P.stepMedia((e.key === 'ArrowRight' || k === 'd') ? 1 : -1, { quiet: e.repeat });
                 return;
             }
             if (e.repeat) return;
-            P.resetImmersiveTimer();
+            if (k !== 'h') P.resetImmersiveTimer();
 
             if (e.key === '?') el.helpModal.classList.add('open');
             else if (e.key === 'Escape' || k === 'b') {
@@ -711,14 +714,20 @@
                 }
             } else if (k === 'h') {
                 state.uiForcedHidden = !state.uiForcedHidden;
+                el.fxPopover.classList.remove('open');
                 el.playerScreen.classList.toggle('hide-ui', state.uiForcedHidden);
+                el.playerScreen.classList.toggle('zen-ui', state.uiForcedHidden);
+                if (state.uiForcedHidden) document.body.style.cursor = 'none';
+                else document.body.style.cursor = 'default';
             } else if (e.key === '+' || e.key === '=') {
-                prefs.speedSec = Math.min(30, prefs.speedSec + 1);
+                const cur = Number(prefs.speedSec);
+                prefs.speedSec = Math.min(30, cur < 2 ? cur + 0.5 : cur + 1);
                 el.speedInp.value = String(prefs.speedSec); el.speedVal.textContent = `${prefs.speedSec}s`;
                 state.speedMs = prefs.speedSec * 1000; savePrefs();
                 showToast(`Слайдшоу: ${prefs.speedSec} с`);
             } else if (e.key === '-') {
-                prefs.speedSec = Math.max(1, prefs.speedSec - 1);
+                const cur = Number(prefs.speedSec);
+                prefs.speedSec = Math.max(0.5, cur <= 2 ? cur - 0.5 : cur - 1);
                 el.speedInp.value = String(prefs.speedSec); el.speedVal.textContent = `${prefs.speedSec}s`;
                 state.speedMs = prefs.speedSec * 1000; savePrefs();
                 showToast(`Слайдшоу: ${prefs.speedSec} с`);

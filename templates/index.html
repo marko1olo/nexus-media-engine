@@ -147,7 +147,7 @@
                     <div class="help-row"><kbd>S / R</kbd><span>Перемешать заново / случайный файл</span></div>
                     <div class="help-row"><kbd>V</kbd><span>Вертикальная читалка серии</span></div>
                     <div class="help-row"><kbd>W / J / K</kbd><span>В читалке: ширина / след. / пред. кадр</span></div>
-                    <div class="help-row"><kbd>I / C / H</kbd><span>Инфо о файле / cover-fit / скрыть UI</span></div>
+                    <div class="help-row"><kbd>I / C / H</kbd><span>Инфо / cover-fit / чистый экран (0 UI)</span></div>
                     <div class="help-row"><kbd>Y / F · G</kbd><span>Избранное · показать в проводнике</span></div>
                     <div class="help-row"><kbd>N / M / ±</kbd><span>След. трек / звук видео / скорость</span></div>
                 </div>
@@ -158,8 +158,16 @@
     <!-- КОМАНДНАЯ ПАЛИТРА (Ctrl+K) -->
     <div id="palette-modal" class="modal-backdrop palette-backdrop">
         <div class="palette-card" role="dialog" aria-modal="true" aria-label="Быстрый переход">
-            <input type="text" id="inp-palette" placeholder="Прыгнуть в папку, серию, микс или команду... (Esc — закрыть)" autocomplete="off">
+            <div class="palette-input-wrap">
+                <span class="palette-search-icon">🔍</span>
+                <input type="text" id="inp-palette" placeholder="Папка, серия, микс или команда..." autocomplete="off">
+            </div>
             <div id="palette-results" class="palette-results"></div>
+            <div class="palette-footer">
+                <span><kbd>↑↓</kbd> выбор</span>
+                <span><kbd>Enter</kbd> открыть</span>
+                <span><kbd>Esc</kbd> закрыть</span>
+            </div>
         </div>
     </div>
 
@@ -179,6 +187,7 @@
                         <button data-kind="image">Фото</button>
                         <button data-kind="video">Видео</button>
                         <button data-kind="gif">GIF</button>
+                        <button data-kind="motion" title="Видео и GIF вместе">Движ.</button>
                     </div>
                 </div>
                 <div class="tools-group toolbar-actions-primary">
@@ -328,8 +337,8 @@
                 </select>
                 <div class="range-pill" title="Интервал слайдшоу">
                     <span>⏱</span>
-                    <input type="range" id="inp-speed" min="1" max="30" value="5" style="width:68px;">
-                    <span id="val-speed" style="min-width:24px; color:#fff;">5s</span>
+                    <input type="range" id="inp-speed" min="0.5" max="30" step="0.5" value="5" style="width:68px;">
+                    <span id="val-speed" style="min-width:28px; color:#fff;">5s</span>
                 </div>
                 <div class="range-pill" title="Громкость фоновой музыки">
                     <span>♫</span>

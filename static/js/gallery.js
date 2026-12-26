@@ -8,6 +8,8 @@
         const show = MIX_MODES.has(el.sortSel.value);
         el.btnReshuffle.style.display = show ? 'inline-flex' : 'none';
         el.btnPlayerReshuffle.style.display = show ? 'inline-flex' : 'none';
+        el.sortSel.classList.toggle('mix-active', show);
+        el.playerSortSel.classList.toggle('mix-active', show);
     }
 
     function syncActiveGroupPill() {
@@ -258,6 +260,7 @@
         state.items = decodeCompactPayload(d);
         state.totalItemsHint = d.total;
         state.visitHistory = [];
+        state.shuffleQueue = [];
         el.totalCount.textContent = fmtNum(d.total);
         if (d.subfolder_count > 0) {
             el.subCountPill.style.display = 'inline-flex';
@@ -703,15 +706,27 @@
                 actions.className = 'series-actions';
                 const sz = document.createElement('span');
                 sz.textContent = fmtBytes(s.size);
+                const btns = document.createElement('div');
+                btns.className = 'series-btn-row';
+                const playBtn = document.createElement('button');
+                playBtn.className = 'btn-compact';
+                playBtn.style.height = '24px';
+                playBtn.textContent = '▶';
+                playBtn.title = 'Запустить слайдшоу серии';
+                playBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    openSeries(s.key, s.label, false, true);
+                };
                 const readBtn = document.createElement('button');
                 readBtn.className = 'btn-compact';
                 readBtn.style.height = '24px';
                 readBtn.textContent = '📜 Читать';
                 readBtn.onclick = (e) => {
                     e.stopPropagation();
-                    openSeries(s.key, s.label, true);
+                    openSeries(s.key, s.label, true, false);
                 };
-                actions.append(sz, readBtn);
+                btns.append(playBtn, readBtn);
+                actions.append(sz, btns);
                 meta.append(title, actions);
                 card.append(cover, meta);
                 card.onclick = () => openSeries(s.key, s.label, false);
@@ -734,13 +749,15 @@
         el.seriesSearchInp.focus();
     }
 
-    async function openSeries(groupKey, label, asReader = false) {
+    async function openSeries(groupKey, label, asReader = false, autoPlay = false) {
         el.seriesModal.classList.remove('open');
         el.folderSel.value = '__all__';
         state.activeGroupKey = groupKey;
         state.activeGroupLabel = label || groupKey;
         if (asReader) {
             await loadPlaylist({ startAtZero: true, reader: true, autoPlay: false });
+        } else if (autoPlay) {
+            await loadPlaylist({ startAtZero: true, reader: false, autoPlay: true });
         } else {
             await loadPlaylist();
         }

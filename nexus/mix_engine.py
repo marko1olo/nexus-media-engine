@@ -15,6 +15,65 @@ from .models import MediaItem
 
 SORTED_CACHE_MAX = 24
 WIRE_CACHE_MAX = 28
+NAT_CACHE_MAX = 60000
+
+
+def _interleave_buckets(
+    primary: list[list[MediaItem]],
+    secondary: list[list[MediaItem]],
+    rng: random.Random,
+    ratio_min: int = 2,
+    ratio_max: int = 4,
+) -> list[MediaItem]:
+    """Spreads high-value chapters (series / subfolders) evenly through singles/root bursts."""
+    rng.shuffle(primary)
+    rng.shuffle(secondary)
+    if not primary:
+        return [it for ch in secondary for it in ch]
+    if not secondary:
+        return [it for ch in primary for it in ch]
+
+    out: list[MediaItem] = []
+    pi = 0
+    si = 0
+    # Start directly with a primary chapter so mixes feel rich from slide 1
+    out.extend(primary[pi])
+    pi += 1
+    while pi < len(primary) and si < len(secondary):
+        gap = rng.randint(ratio_min, ratio_max)
+        for _ in range(gap):
+            if si >= len(secondary):
+                break
+            out.extend(secondary[si])
+            si += 1
+        out.extend(primary[pi])
+        pi += 1
+    while pi < len(primary):
+        out.extend(primary[pi])
+        pi += 1
+    while si < len(secondary):
+        out.extend(secondary[si])
+        si += 1
+    return out
+
+
+def _avoid_adjacent_folder(singles: list[MediaItem], rng: random.Random) -> list[list[MediaItem]]:
+    """Shuffles singles while reducing consecutive items from the exact same subfolder."""
+    rng.shuffle(singles)
+    if len(singles) <= 3:
+        return [[it] for it in singles]
+    out: list[MediaItem] = []
+    deferred: list[MediaItem] = []
+    last_f = None
+    for it in singles:
+        if it.folder and it.folder == last_f:
+            deferred.append(it)
+            continue
+        out.append(it)
+        last_f = it.folder
+    for it in deferred:
+        out.append(it)
+    return [[it] for it in out]
 
 
 def _spread_smart_semi(items: list[MediaItem], cinfo: dict[str, Any], rng: random.Random) -> list[MediaItem]:
@@ -110,11 +169,22 @@ class MixEngine:
         self._lock = threading.Lock()
         self._sorted_cache: OrderedDict[tuple[Any, ...], tuple[list[MediaItem], int, dict[str, tuple[str, str, int, int]] | None]] = OrderedDict()
         self._wire_cache: OrderedDict[tuple[Any, ...], tuple[bytes, bytes | None]] = OrderedDict()
+        self._nat_cache: dict[str, tuple[tuple[int, int | str], ...]] = {}
+
+    def _nat(self, name: str) -> tuple[tuple[int, int | str], ...]:
+        cached = self._nat_cache.get(name)
+        if cached is not None:
+            return cached
+        val = natural_key(name)
+        if len(self._nat_cache) < NAT_CACHE_MAX:
+            self._nat_cache[name] = val
+        return val
 
     def invalidate(self) -> None:
         with self._lock:
             self._sorted_cache.clear()
             self._wire_cache.clear()
+            self._nat_cache.clear()
 
     def build_playlist(
         self,
@@ -275,6 +345,8 @@ class MixEngine:
             filtered = [it for it in filtered if it.kc == 1]
         elif kind_filter == "video":
             filtered = [it for it in filtered if it.kc == 2]
+        elif kind_filter == "motion":
+            filtered = [it for it in filtered if it.kc != 0]
 
         if query:
             terms = [t for t in query.split() if t]
@@ -290,7 +362,7 @@ class MixEngine:
                 meta_map = bmeta
             else:
                 filtered = [it for it in filtered if cinfo["series_by_rel"].get(it.rel, ("",))[0] == group_key]
-                filtered.sort(key=lambda it: (cinfo["series_by_rel"][it.rel][2], natural_key(it.name)))
+                filtered.sort(key=lambda it: (cinfo["series_by_rel"][it.rel][2], self._nat(it.name)))
 
         rng = random.Random(eff_seed) if eff_seed is not None else random.Random()
 
@@ -303,24 +375,27 @@ class MixEngine:
             rng.shuffle(filtered)
         elif sort_mode in ("series_mix", "series_only"):
             grouped: dict[str, list[MediaItem]] = defaultdict(list)
-            singles: list[list[MediaItem]] = []
+            singles_raw: list[MediaItem] = []
             series_map = cinfo["series_by_rel"]
             for it in filtered:
                 s_info = series_map.get(it.rel)
                 if s_info:
                     grouped[s_info[0]].append(it)
                 else:
-                    singles.append([it])
-            clusters: list[list[MediaItem]] = []
+                    singles_raw.append(it)
+            series_clusters: list[list[MediaItem]] = []
             for items_g in grouped.values():
                 if sort_mode == "series_only" and len(items_g) < 2:
                     continue
-                items_g.sort(key=lambda it: (series_map[it.rel][2], natural_key(it.name)))
-                clusters.append(items_g)
-            if sort_mode == "series_mix":
-                clusters.extend(singles)
-            rng.shuffle(clusters)
-            filtered = [it for cl in clusters for it in cl]
+                items_g.sort(key=lambda it: (series_map[it.rel][2], self._nat(it.name)))
+                series_clusters.append(items_g)
+            if sort_mode == "series_only":
+                rng.shuffle(series_clusters)
+                filtered = [it for cl in series_clusters for it in cl]
+            else:
+                # Evenly pace full series (every 3-5 singles) so series never drown in huge solo pools
+                singles_chapters = _avoid_adjacent_folder(singles_raw, rng)
+                filtered = _interleave_buckets(series_clusters, singles_chapters, rng, ratio_min=3, ratio_max=5)
         elif sort_mode == "folder_mix":
             by_dir: dict[str, list[MediaItem]] = defaultdict(list)
             root_items: list[MediaItem] = []
@@ -329,42 +404,44 @@ class MixEngine:
                     by_dir[it.folder].append(it)
                 else:
                     root_items.append(it)
-            chapters: list[list[MediaItem]] = []
+            sub_chapters: list[list[MediaItem]] = []
             folder_meta: dict[str, tuple[str, str, int, int]] = {}
             for fdir, flist in by_dir.items():
-                flist.sort(key=lambda x: natural_key(x.name))
-                chapters.append(flist)
+                flist.sort(key=lambda x: self._nat(x.name))
+                sub_chapters.append(flist)
                 if len(flist) >= 2:
                     lbl = fdir.rsplit("/", 1)[-1]
                     tot = len(flist)
                     for p, it in enumerate(flist, start=1):
                         folder_meta[it.rel] = (f"dir:{fdir}", lbl, p, tot)
+            root_chapters: list[list[MediaItem]] = []
             if root_items:
                 r_bursts, r_meta = build_local_bursts(root_items, gap_sec=90, max_chunk=12)
-                chapters.extend(r_bursts)
+                root_chapters.extend(r_bursts)
                 folder_meta.update(r_meta)
-            rng.shuffle(chapters)
-            filtered = [it for ch in chapters for it in ch]
+            # Spread subfolder chapters prominently alongside root bursts
+            filtered = _interleave_buckets(sub_chapters, root_chapters, rng, ratio_min=2, ratio_max=4)
             meta_map = folder_meta
         elif sort_mode == "time_burst":
             b_clusters, b_meta = build_local_bursts(filtered)
-            rng.shuffle(b_clusters)
-            filtered = [it for ch in b_clusters for it in ch]
+            big_bursts = [ch for ch in b_clusters if len(ch) >= 2]
+            tiny_bursts = [ch for ch in b_clusters if len(ch) < 2]
+            filtered = _interleave_buckets(big_bursts, tiny_bursts, rng, ratio_min=1, ratio_max=3)
             meta_map = b_meta
         elif sort_mode == "smart_semi":
             filtered = _spread_smart_semi(filtered, cinfo, rng)
         elif sort_mode == "oldest":
             filtered.sort(key=lambda x: x.time)
         elif sort_mode == "az":
-            filtered.sort(key=lambda x: natural_key(x.name))
+            filtered.sort(key=lambda x: self._nat(x.name))
         elif sort_mode == "za":
-            filtered.sort(key=lambda x: natural_key(x.name), reverse=True)
+            filtered.sort(key=lambda x: self._nat(x.name), reverse=True)
         elif sort_mode == "size_desc":
             filtered.sort(key=lambda x: x.size, reverse=True)
         elif sort_mode == "size_asc":
             filtered.sort(key=lambda x: x.size)
         elif sort_mode == "folder":
-            filtered.sort(key=lambda x: (x.folder_l, natural_key(x.name)))
+            filtered.sort(key=lambda x: (x.folder_l, self._nat(x.name)))
         else:
             filtered.sort(key=lambda x: x.time, reverse=True)
 

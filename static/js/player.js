@@ -220,13 +220,16 @@
     let filmstripRange = { start: -1, end: -1, scope: '', len: -1, ref: null };
     function makeFilmstripImg(i) {
         const it = state.items[i];
+        const prev = i > 0 ? state.items[i - 1] : null;
+        const isChapter = !!(prev && it.gk && it.gk !== prev.gk);
         const img = document.createElement('img');
-        img.className = 'filmstrip-item' + (i === state.currentIdx ? ' active' : '');
+        img.className = 'filmstrip-item' + (isChapter ? ' chapter-start' : '') + (i === state.currentIdx ? ' active' : '');
         img.dataset.idx = String(i);
         img.loading = 'lazy';
         img.decoding = 'async';
         img.src = mediaUrl(it, '/media/thumbnail');
-        img.title = it.name;
+        const seriesPart = it.gl ? ` · ${it.gl}${it.gp && it.gt ? ` (${it.gp}/${it.gt})` : ''}` : '';
+        img.title = `${it.name}${seriesPart}`;
         img.onclick = (e) => { e.stopPropagation(); playMedia(i); };
         return img;
     }
@@ -318,17 +321,42 @@
         return rec;
     }
 
+    function ensureShuffleQueue(curIdx) {
+        const len = state.items.length;
+        if (len < 2) { state.shuffleQueue = []; return; }
+        state.shuffleQueue = state.shuffleQueue.filter((i) => i >= 0 && i < len && i !== curIdx);
+        const targetLen = Math.min(6, len - 1);
+        let tries = 0;
+        while (state.shuffleQueue.length < targetLen && tries < 40) {
+            tries++;
+            const cand = Math.floor(Math.random() * len);
+            if (cand === curIdx) continue;
+            if (len > targetLen + 2 && state.shuffleQueue.includes(cand)) continue;
+            state.shuffleQueue.push(cand);
+        }
+    }
+
     function preloadAround(idx) {
         const len = state.items.length;
         if (len < 2) return;
-        const offsets = [1, -1, 2, 3, 4, -2];
+        let targets;
+        if (prefs.shuffleNext) {
+            ensureShuffleQueue(idx);
+            targets = [...state.shuffleQueue, (idx + 1) % len, (idx - 1 + len) % len];
+        } else {
+            const offsets = state.lastDir < 0 ? [-1, -2, -3, -4, -5, -6, 1] : [1, 2, 3, 4, 5, 6, -1];
+            targets = offsets.map((off) => (idx + off + len) % len);
+        }
+        const seen = new Set();
         const thumbSlice = [];
         let vidPreloaded = false;
-        for (const off of offsets) {
-            const c = state.items[(idx + off + len) % len];
+        for (const ti of targets) {
+            if (seen.has(ti)) continue;
+            seen.add(ti);
+            const c = state.items[ti];
             if (!c) continue;
             if (c.kind === 'video') {
-                if (off === 1 && !vidPreloaded) {
+                if (!vidPreloaded) {
                     vidPreloaded = true;
                     const inactive = state.activeVidBuf === 1 ? el.vid2 : el.vid1;
                     if (inactive.getAttribute('data-rel') !== c.rel) {
@@ -446,8 +474,7 @@
         exitReaderMode(true);
         state.infoHudOpen = false;
         el.infoHud.style.display = 'none';
-        el.playerScreen.classList.remove('active');
-        el.playerScreen.classList.remove('fast-flip');
+        el.playerScreen.classList.remove('active', 'fast-flip', 'zen-ui', 'hide-ui');
         el.galleryScreen.classList.add('active');
         el.fxPopover.classList.remove('open');
         el.vid1.pause();
@@ -470,6 +497,12 @@
     function nextIndexFrom(cur, delta) {
         if (state.items.length <= 1) return 0;
         if (prefs.shuffleNext && delta > 0) {
+            ensureShuffleQueue(cur);
+            if (state.shuffleQueue.length > 0) {
+                const next = state.shuffleQueue.shift();
+                ensureShuffleQueue(next);
+                return next;
+            }
             let r = Math.floor(Math.random() * state.items.length);
             if (r === cur) r = (r + 1) % state.items.length;
             return r;
@@ -479,15 +512,16 @@
 
     function stepMedia(delta, opts = {}) {
         if (!state.items.length) return;
+        state.lastDir = delta < 0 ? -1 : 1;
         if (delta < 0 && prefs.shuffleNext && state.visitHistory.length > 0) {
             const prevIdx = state.visitHistory.pop();
             if (prevIdx >= 0 && prevIdx < state.items.length) {
-                if (!opts.quiet) flashIcon('⏮');
+                if (!opts.quiet && !state.uiForcedHidden) flashIcon('⏮');
                 playMedia(prevIdx, { skipHistory: true });
                 return;
             }
         }
-        if (!opts.quiet) flashIcon(delta < 0 ? '⏮' : '⏭');
+        if (!opts.quiet && !state.uiForcedHidden) flashIcon(delta < 0 ? '⏮' : '⏭');
         playMedia(nextIndexFrom(state.currentIdx, delta));
     }
 
