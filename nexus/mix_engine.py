@@ -186,6 +186,13 @@ class MixEngine:
             self._wire_cache.clear()
             self._nat_cache.clear()
 
+    def invalidate_favorites(self) -> None:
+        """Toggling a favorite only changes row[5] and scope='fav'; keep base sorted & natural_key caches warm."""
+        with self._lock:
+            for k in [k for k in self._sorted_cache if k[0] == "fav"]:
+                self._sorted_cache.pop(k, None)
+            self._wire_cache.clear()
+
     def build_playlist(
         self,
         folder: str,

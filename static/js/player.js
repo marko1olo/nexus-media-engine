@@ -297,7 +297,7 @@
         img.onclick = (e) => { e.stopPropagation(); playMedia(i); };
         return img;
     }
-    function renderFilmstrip() {
+    function renderFilmstrip(instantScroll = false) {
         const total = state.items.length;
         if (!total || state.readerMode) {
             el.filmstrip.innerHTML = '';
@@ -348,7 +348,7 @@
         const newAct = el.filmstrip.querySelector(`.filmstrip-item[data-idx="${state.currentIdx}"]`);
         if (newAct) {
             newAct.classList.add('active');
-            newAct.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+            newAct.scrollIntoView({ behavior: instantScroll ? 'auto' : 'smooth', block: 'nearest', inline: 'center' });
         }
     }
 
@@ -400,11 +400,29 @@
         }
     }
 
-    function preloadAround(idx) {
+    let prefetchDebounceTimer = null;
+    function schedulePlayerPrefetch(rels) {
+        clearTimeout(prefetchDebounceTimer);
+        if (!rels.length) return;
+        prefetchDebounceTimer = setTimeout(() => {
+            prefetchDebounceTimer = null;
+            fetch('/api/prefetch_thumbs', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ scope: state.scope, rels, priority: true }),
+            }).catch(() => {});
+        }, 140);
+    }
+
+    function preloadAround(idx, lightOnly = false) {
         const len = state.items.length;
         if (len < 2) return;
         let targets;
-        if (prefs.shuffleNext) {
+        if (lightOnly) {
+            targets = state.lastDir < 0
+                ? [(idx - 1 + len) % len]
+                : [(idx + 1) % len];
+        } else if (prefs.shuffleNext) {
             ensureShuffleQueue(idx);
             targets = [...state.shuffleQueue, (idx + 1) % len, (idx - 1 + len) % len];
         } else {
@@ -420,7 +438,7 @@
             const c = state.items[ti];
             if (!c) continue;
             if (c.kind === 'video') {
-                if (!vidPreloaded) {
+                if (!lightOnly && !vidPreloaded) {
                     vidPreloaded = true;
                     const inactive = state.activeVidBuf === 1 ? el.vid2 : el.vid1;
                     if (inactive.getAttribute('data-rel') !== c.rel) {
@@ -433,12 +451,8 @@
             }
             if (c.ext !== '.avif') thumbSlice.push(c);
         }
-        if (thumbSlice.length) {
-            fetch('/api/prefetch_thumbs', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ scope: state.scope, rels: thumbSlice.map((x) => x.rel), priority: true }),
-            }).catch(() => {});
+        if (!lightOnly && thumbSlice.length) {
+            schedulePlayerPrefetch(thumbSlice.map((x) => x.rel));
         }
     }
 
@@ -549,6 +563,7 @@
         clearTimeout(state.slideTimer);
         clearTimeout(state.fastFlipTimer);
         clearTimeout(state.settleTimer);
+        clearTimeout(prefetchDebounceTimer);
         clearInterval(ambilightTimer);
         clearTimeout(hideUiTimer);
         resetSlideProgressBar(0);
@@ -683,12 +698,12 @@
         resetSlideProgressBar(0);
         resetPanZoom();
         updateNowPlaying();
-        renderFilmstrip();
+        renderFilmstrip(isFastFlip);
 
         const item = state.items[idx];
         saveResume(item, el.sortSel.value, state.activeGroupKey);
         const url = mediaUrl(item, '/media/stream');
-        preloadAround(idx);
+        preloadAround(idx, isFastFlip);
 
         if (item.kind === 'video') {
             el.img1.classList.remove('active'); clearKbClasses(el.img1);
@@ -728,6 +743,11 @@
                 }
             };
             if (state.isPlaying) nextVid.play().catch(() => {});
+            if (isFastFlip) {
+                state.settleTimer = setTimeout(() => {
+                    if (myToken === state.playToken && nextVid.classList.contains('active')) preloadAround(idx, false);
+                }, 160);
+            }
             setBgAudioDuck(true);
             curVid.classList.remove('active');
             setTimeout(() => { if (!curVid.classList.contains('active')) curVid.pause(); }, isFastFlip ? 0 : 450);
@@ -792,7 +812,10 @@
             curImg.classList.remove('active');
             if (isFastFlip) {
                 clearKbClasses(curImg);
-                state.settleTimer = setTimeout(applySettledFx, 160);
+                state.settleTimer = setTimeout(() => {
+                    applySettledFx();
+                    if (myToken === state.playToken) preloadAround(idx, false);
+                }, 160);
             } else {
                 requestAnimationFrame(applySettledFx);
                 setTimeout(() => { if (!curImg.classList.contains('active')) clearKbClasses(curImg); }, 460);
@@ -905,7 +928,14 @@
                 const ridx = Number(best.target.dataset.ridx || 0);
                 if (el.readerPos) el.readerPos.textContent = `${ridx + 1} / ${readerPagesData.length}`;
                 const item = readerPagesData[ridx];
-                if (item) saveResume(item, el.sortSel.value, state.activeGroupKey);
+                if (item) {
+                    const globalIdx = state.items.findIndex((x) => x.rel === item.rel);
+                    if (globalIdx >= 0 && globalIdx !== state.currentIdx) {
+                        state.currentIdx = globalIdx;
+                        updateNowPlaying();
+                    }
+                    saveResume(item, el.sortSel.value, state.activeGroupKey);
+                }
             }, { root: el.readerLayer, threshold: [0.3, 0.6] });
             el.readerLayer.querySelectorAll('.reader-page').forEach((box) => readerObs.observe(box));
         }

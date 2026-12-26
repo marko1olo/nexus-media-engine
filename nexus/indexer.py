@@ -245,6 +245,10 @@ class FavoritesStore:
         }
         return items, by_rel
 
+    def count(self) -> int:
+        items, _ = self.get_items_cached()
+        return len(items)
+
     def _save_locked(self, on_change: Callable[[], None] | None) -> None:
         self.version += 1
         atomic_write_json(self._map_file, self._map)
@@ -270,7 +274,7 @@ class FavoritesStore:
     ) -> tuple[dict[str, Any], int]:
         if actual_scope == "fav":
             if mode == "add":
-                return {"success": True, "fav": True, "msg": "Уже в Избранном"}, 200
+                return {"success": True, "fav": True, "fav_count": self.count(), "msg": "Уже в Избранном"}, 200
             try:
                 os.remove(win_io_path(abs_path))
             except OSError as exc:
@@ -280,34 +284,53 @@ class FavoritesStore:
                 for k in [k for k, v in self._map.items() if v == fav_basename]:
                     self._map.pop(k, None)
                 self._save_locked(on_change)
-            return {"success": True, "fav": False, "removed": True, "msg": "Убрано из Избранного"}, 200
+            return {"success": True, "fav": False, "removed": True, "fav_count": self.count(), "msg": "Убрано из Избранного"}, 200
 
         norm_src = fast_key(abs_path)
+        # Check & reserve destination filename under lock, perform disk I/O OUTSIDE lock so 200MB video copies never stall the server.
         with self._lock:
             existing_fname = self._map.get(norm_src)
             already = bool(existing_fname and os.path.isfile(os.path.join(self.fav_dir, existing_fname)))
             if already and mode in ("toggle", "remove"):
-                try:
-                    os.remove(os.path.join(self.fav_dir, existing_fname))
-                except OSError as exc:
-                    return {"success": False, "msg": str(exc)}, 500
+                rm_target = os.path.join(self.fav_dir, existing_fname)
                 self._map.pop(norm_src, None)
                 self._save_locked(on_change)
-                return {"success": True, "fav": False, "msg": "Убрано из Избранного"}, 200
-            if already and mode == "add":
-                return {"success": True, "fav": True, "msg": "Уже в Избранном"}, 200
-            if not already and mode == "remove":
-                return {"success": True, "fav": False, "msg": "Файла нет в Избранном"}, 200
+                action = "remove"
+                dest = rm_target
+                fname = existing_fname
+            elif already and mode == "add":
+                return {"success": True, "fav": True, "fav_count": self.count(), "msg": "Уже в Избранном"}, 200
+            elif not already and mode == "remove":
+                return {"success": True, "fav": False, "fav_count": self.count(), "msg": "Файла нет в Избранном"}, 200
+            else:
+                fname = self._make_filename_locked(abs_path)
+                dest = os.path.join(self.fav_dir, fname)
+                action = "add"
 
-            fname = self._make_filename_locked(abs_path)
-            dest = os.path.join(self.fav_dir, fname)
+        if action == "remove":
             try:
-                shutil.copy2(win_io_path(abs_path), dest)
+                os.remove(dest)
+            except FileNotFoundError:
+                pass
             except OSError as exc:
                 return {"success": False, "msg": str(exc)}, 500
+            return {"success": True, "fav": False, "fav_count": self.count(), "msg": "Убрано из Избранного"}, 200
+
+        tmp_dest = f"{dest}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            shutil.copy2(win_io_path(abs_path), tmp_dest)
+            os.replace(tmp_dest, dest)
+        except OSError as exc:
+            try:
+                if os.path.exists(tmp_dest):
+                    os.remove(tmp_dest)
+            except OSError:
+                pass
+            return {"success": False, "msg": str(exc)}, 500
+        with self._lock:
             self._map[norm_src] = fname
             self._save_locked(on_change)
-            return {"success": True, "fav": True, "msg": "Добавлено в Избранное"}, 200
+        return {"success": True, "fav": True, "fav_count": self.count(), "msg": "Добавлено в Избранное"}, 200
 
 
 class IndexStore:

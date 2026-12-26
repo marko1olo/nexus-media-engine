@@ -347,7 +347,7 @@ def build_blueprint(ctx: NexusContext) -> Blueprint:
             abs_path,
             actual_scope,
             mode=str(data.get("mode", "toggle")),
-            on_change=ctx.mix_engine.invalidate,
+            on_change=ctx.mix_engine.invalidate_favorites,
         )
         return json_response(payload, status=status)
 

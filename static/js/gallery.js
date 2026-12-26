@@ -623,6 +623,11 @@
                 btnEl.textContent = item.fav ? '❤' : '🤍';
             }
             if (index === state.currentIdx && window.NexusPlayer) window.NexusPlayer.updateFavButtonUI();
+            if (typeof d.fav_count === 'number') {
+                const favOpt = Array.from(el.folderSel.options).find((o) => o.value === '__fav__');
+                if (favOpt) favOpt.textContent = `♥ Избранное (${fmtNum(d.fav_count)})`;
+                if (state.config) state.config.fav_count = d.fav_count;
+            }
             showToast(d.msg);
             if (d.removed && state.scope === 'fav') {
                 state.items.splice(index, 1);
@@ -634,7 +639,6 @@
                     resetAndRenderGallery();
                 }
             }
-            loadConfig(true).catch(() => {});
         } catch (err) {
             showToast('Ошибка избранного: ' + (err.message || err), true);
         }

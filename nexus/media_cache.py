@@ -72,6 +72,7 @@ class MediaCache:
         self._color_cache: dict[str, list[float]] = self._load_color_cache()
         self._color_job_lock = threading.Lock()
         self._color_job = {"running": False, "done": 0, "total": 0}
+        self._stale_cache: tuple[float, dict[str, Any]] | None = None
 
         self.reload_known_thumbs()
 
@@ -98,6 +99,9 @@ class MediaCache:
         return os.path.join(self.thumb_dir, f"{tkey}{THUMB_EXT}")
 
     def stale_jpg_stats(self) -> dict[str, Any]:
+        now = time.monotonic()
+        if self._stale_cache is not None and (now - self._stale_cache[0]) < 15.0:
+            return dict(self._stale_cache[1])
         count = 0
         total_bytes = 0
         try:
@@ -111,7 +115,9 @@ class MediaCache:
                             pass
         except OSError:
             pass
-        return {"count": count, "bytes": total_bytes}
+        res = {"count": count, "bytes": total_bytes}
+        self._stale_cache = (now, res)
+        return dict(res)
 
     def cleanup_stale_jpgs(self) -> dict[str, Any]:
         removed = 0
@@ -129,6 +135,7 @@ class MediaCache:
                             pass
         except OSError:
             pass
+        self._stale_cache = (time.monotonic(), {"count": 0, "bytes": 0})
         return {"removed": removed, "freed_bytes": freed}
 
     def _build_webp(self, abs_path: str, thumb_key: str, ext: str) -> bool:
@@ -183,11 +190,10 @@ class MediaCache:
                 try:
                     raw_buf = np.fromfile(io_path, dtype=np.uint8)
                     arr = cv2.imdecode(raw_buf, cv2.IMREAD_UNCHANGED)
-                    if arr is not None and arr.size > 0:
+                    # Only take OpenCV fast path for 8-bit 1/3/4-channel PNGs (16-bit / gray+alpha fall through to Pillow).
+                    if arr is not None and arr.size > 0 and arr.dtype == np.uint8 and (arr.ndim == 2 or (arr.ndim == 3 and arr.shape[2] in (3, 4))):
                         if arr.ndim == 2:
                             arr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
-                        elif arr.ndim == 3 and arr.shape[2] > 4:
-                            arr = arr[:, :, :3]
                         h, w = arr.shape[:2]
                         if h > 0 and w > 0:
                             scale = min(1.0, THUMB_MAX_SIZE / float(max(h, w)))
